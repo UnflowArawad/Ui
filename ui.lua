@@ -810,6 +810,9 @@ function Element:Get()
 end
 
 function Element:_Commit(value, silent)
+	if self.Destroyed then
+		return
+	end
 	self.Value = value
 	if self.Flag then
 		State.Flags[self.Flag] = value
@@ -829,6 +832,9 @@ function Element:_Commit(value, silent)
 end
 
 function Element:Set(value, silent)
+	if self.Destroyed then
+		return self
+	end
 	if self.Normalize then
 		local ok, v = Util.safe(self.Kind, self.Normalize, self, value)
 		if not ok then
@@ -1460,8 +1466,9 @@ local Util = import("Util")
 local Popup = import("Popup")
 local Base = import("Elements/Base")
 
-local ITEM_H = 28
-local MAX_H = 240
+local ITEM_H = 30
+local VISIBLE_ROWS = 6
+local MAX_H = VISIBLE_ROWS * (ITEM_H + 2) + 8
 local SEARCH_AFTER = 8
 
 local function new(section, opts)
@@ -1474,21 +1481,36 @@ local function new(section, opts)
 	local button = Util.new("TextButton", {
 		Text = "",
 		AutoButtonColor = false,
-		Size = UDim2.fromOffset(width, 28),
+		Size = UDim2.fromOffset(width, 30),
 		Theme = { BackgroundColor3 = "button_bg" },
 		Parent = self.Control,
 	})
 	Util.corner(button, Theme.Sizes.radius_control)
-	Util.stroke(button, "button_border")
+	local stroke = Util.stroke(button, "button_border")
 	local label = Util.text(button, "", "body", "text", {
-		Size = UDim2.new(1, -36, 1, 0),
-		Position = UDim2.fromOffset(10, 0),
+		Size = UDim2.new(1, -40, 1, 0),
+		Position = UDim2.fromOffset(12, 0),
 		AutomaticSize = Enum.AutomaticSize.None,
 		TextTruncate = Enum.TextTruncate.AtEnd,
 	})
-	local chevron = Util.glyph(button, "chevron_down", 10, "text_muted")
+	local chevron = Util.glyph(button, "chevron_down", 10, "text_secondary", nil, true)
 	chevron.AnchorPoint = Vector2.new(1, 0.5)
-	chevron.Position = UDim2.new(1, -10, 0.5, 0)
+	chevron.Position = UDim2.new(1, -12, 0.5, 0)
+	chevron.Rotation = -90
+	local hovering, open = false, false
+	local function paintField()
+		Util.tint(button, "BackgroundColor3", (hovering or open) and "button_hover" or "button_bg")
+		Util.tint(stroke, "Color", open and "primary_border" or (hovering and "button_border_hover" or "button_border"))
+		Util.tween(chevron, { Rotation = open and 0 or -90 }, 0.15)
+	end
+	self.Maid:Connect(button.MouseEnter, function()
+		hovering = true
+		paintField()
+	end)
+	self.Maid:Connect(button.MouseLeave, function()
+		hovering = false
+		paintField()
+	end)
 
 	local function has(list, v)
 		for _, x in ipairs(list) do
@@ -1567,7 +1589,9 @@ local function new(section, opts)
 		local popupW = math.max(width, 180)
 		local listH = math.min(#options * (ITEM_H + 2) + 8, MAX_H)
 		local totalH = listH + (searchable and 38 or 0)
-		Popup.open(button, popupW, totalH, function(panel, maid)
+		open = true
+		paintField()
+		local handle = Popup.open(button, popupW, totalH, function(panel, maid)
 			local search
 			if searchable then
 				local box = Util.new("Frame", {
@@ -1597,19 +1621,28 @@ local function new(section, opts)
 				Position = UDim2.fromOffset(0, searchable and 38 or 0),
 				CanvasSize = UDim2.new(),
 				AutomaticCanvasSize = Enum.AutomaticSize.Y,
-				ScrollBarThickness = 3,
+				ScrollBarThickness = 4,
 				ScrollingDirection = Enum.ScrollingDirection.Y,
 				Theme = { ScrollBarImageColor3 = "text_faint" },
 				Parent = panel,
 			})
-			Util.pad(scroll, 4, 4, 4, 4)
+			Util.pad(scroll, 4, 6, 4, 4)
 			Util.list(scroll, "V", 2)
 			local rows = {}
 			local function paint()
 				for _, r in ipairs(rows) do
 					local on = isSelected(r.name)
 					r.check.Visible = on
-					Theme.bind(r.label, "TextColor3", on and "text_strong" or "text")
+					Theme.bind(r.label, "TextColor3", on and "text_strong" or "text_secondary")
+					if r.hover then
+						Theme.bind(r.button, "BackgroundColor3", "item_hover")
+						r.button.BackgroundTransparency = 0
+					elseif on then
+						Theme.bind(r.button, "BackgroundColor3", "row_selected")
+						r.button.BackgroundTransparency = 0
+					else
+						r.button.BackgroundTransparency = 1
+					end
 				end
 			end
 			for i, o in ipairs(options) do
@@ -1624,20 +1657,23 @@ local function new(section, opts)
 				})
 				Util.corner(item, Theme.Sizes.radius_pill)
 				local itemLabel = Util.text(item, o, "body", "text", {
-					Size = UDim2.new(1, -36, 1, 0),
-					Position = UDim2.fromOffset(8, 0),
+					Size = UDim2.new(1, -40, 1, 0),
+					Position = UDim2.fromOffset(10, 0),
 					AutomaticSize = Enum.AutomaticSize.None,
 					TextTruncate = Enum.TextTruncate.AtEnd,
 				})
-				local check = Util.glyph(item, "check", 12, "text")
+				local check = Util.glyph(item, "check", 12, "green_text")
 				check.AnchorPoint = Vector2.new(1, 0.5)
-				check.Position = UDim2.new(1, -8, 0.5, 0)
-				table.insert(rows, { button = item, label = itemLabel, check = check, name = o })
+				check.Position = UDim2.new(1, -10, 0.5, 0)
+				local row = { button = item, label = itemLabel, check = check, name = o, hover = false }
+				table.insert(rows, row)
 				maid:Connect(item.MouseEnter, function()
-					item.BackgroundTransparency = 0
+					row.hover = true
+					paint()
 				end)
 				maid:Connect(item.MouseLeave, function()
-					item.BackgroundTransparency = 1
+					row.hover = false
+					paint()
 				end)
 				maid:Connect(item.Activated, function()
 					if multi then
@@ -1675,7 +1711,14 @@ local function new(section, opts)
 					end
 				end)
 			end
+		end, function()
+			open = false
+			paintField()
 		end)
+		if not handle then
+			open = false
+			paintField()
+		end
 	end
 
 	self.Maid:Connect(button.Activated, openList)
@@ -1724,7 +1767,7 @@ local function new(section, opts)
 	local width = tonumber(opts.Width) or 180
 
 	local box = Util.new("Frame", {
-		Size = UDim2.fromOffset(width, 28),
+		Size = UDim2.fromOffset(width, 30),
 		Theme = { BackgroundColor3 = "button_bg" },
 		Parent = self.Control,
 	})
@@ -1889,7 +1932,7 @@ local function new(section, opts)
 	local button = Util.new("TextButton", {
 		Text = "",
 		AutoButtonColor = false,
-		Size = UDim2.fromOffset(0, 26),
+		Size = UDim2.fromOffset(0, 30),
 		AutomaticSize = Enum.AutomaticSize.X,
 		Theme = { BackgroundColor3 = "button_bg" },
 		Parent = self.Control,
@@ -1897,7 +1940,7 @@ local function new(section, opts)
 	Util.corner(button, Theme.Sizes.radius_control)
 	local stroke = Util.stroke(button, "button_border")
 	Util.pad(button, 0, 10, 0, 10)
-	Util.new("UISizeConstraint", { MinSize = Vector2.new(70, 26), Parent = button })
+	Util.new("UISizeConstraint", { MinSize = Vector2.new(72, 30), Parent = button })
 	local label = Util.text(button, "None", "mono_small", "text", {
 		Size = UDim2.new(0, 0, 1, 0),
 		AutomaticSize = Enum.AutomaticSize.X,
@@ -2023,7 +2066,7 @@ local Base = import("Elements/Base")
 
 local function build(parent, options, maid, onPick)
 	local bar = Util.new("Frame", {
-		Size = UDim2.fromOffset(0, 28),
+		Size = UDim2.fromOffset(0, 30),
 		AutomaticSize = Enum.AutomaticSize.X,
 		Theme = { BackgroundColor3 = "button_bg" },
 		Parent = parent,
@@ -2037,7 +2080,7 @@ local function build(parent, options, maid, onPick)
 		local b = Util.new("TextButton", {
 			Text = "",
 			AutoButtonColor = false,
-			Size = UDim2.fromOffset(0, 22),
+			Size = UDim2.fromOffset(0, 24),
 			AutomaticSize = Enum.AutomaticSize.X,
 			BackgroundTransparency = 1,
 			Theme = { BackgroundColor3 = "item_hover" },
@@ -2340,6 +2383,9 @@ local function table_(section, opts)
 	end
 
 	function self:SetRows(list)
+		if self.Destroyed then
+			return self
+		end
 		for _, r in ipairs(rows) do
 			if r.frame then
 				r.frame:Destroy()
@@ -2353,6 +2399,9 @@ local function table_(section, opts)
 		return self
 	end
 	function self:AddRow(values)
+		if self.Destroyed then
+			return nil
+		end
 		local i = #rows + 1
 		rows[i] = { values = values or {}, frame = makeRow(values or {}, i) }
 		resize()
@@ -2360,7 +2409,7 @@ local function table_(section, opts)
 	end
 	function self:UpdateRow(i, values)
 		local r = rows[i]
-		if not r then
+		if not r or self.Destroyed then
 			return false
 		end
 		if r.frame then
@@ -2372,7 +2421,7 @@ local function table_(section, opts)
 	end
 	function self:RemoveRow(i)
 		local r = rows[i]
-		if not r then
+		if not r or self.Destroyed then
 			return false
 		end
 		table.remove(rows, i)
@@ -2429,6 +2478,9 @@ local function logBox(section, opts)
 		return scroll.CanvasPosition.Y + scroll.AbsoluteWindowSize.Y >= scroll.AbsoluteCanvasSize.Y - 24
 	end
 	function self:Append(text, color)
+		if self.Destroyed then
+			return self
+		end
 		local follow = atBottom()
 		counter = counter + 1
 		local stamp = opts.Timestamps == false and "" or (os.date("%H:%M:%S") .. "  ")
@@ -2456,6 +2508,9 @@ local function logBox(section, opts)
 		return self
 	end
 	function self:Clear()
+		if self.Destroyed then
+			return self
+		end
 		for _, l in ipairs(lines) do
 			l:Destroy()
 		end
@@ -3057,6 +3112,7 @@ local Link = {
 
 local StateChanged = Util.signal()
 local Activity = Util.signal()
+local ConfigChanged = Util.signal()
 
 local S = {
 	state = "Disconnected",
@@ -3493,27 +3549,44 @@ local function runHttp(session, port)
 	while alive(session) do
 		heartbeatTick()
 		local batch = nextBatch(takeTokens())
-		if #batch > 0 then
-			local text, err = Protocol.encode(batch)
+		local bodies, current, currentSize = {}, {}, 2
+		for _, msg in ipairs(batch) do
+			local text, err = Protocol.encode(msg)
 			if not text then
 				Activity:Fire("error", tostring(err), 0)
 			else
-				local c, d = Transports.post(port, Link.Config.Token, text)
-				if c == 401 then
-					return "stop", "Bad token: the token was changed in Arawad"
+				if #current > 0 and currentSize + #text + 1 > Protocol.SplitBytes then
+					table.insert(bodies, { parts = current, size = currentSize })
+					current, currentSize = {}, 2
 				end
-				if c ~= 200 then
-					return "reset"
-				end
-				spend(#batch)
-				S.lastReply = os.time()
-				for _, msg in ipairs(batch) do
-					recordSent(msg, math.floor(#text / #batch))
-				end
-				if type(d) == "table" and type(d.commands) == "table" then
-					for _, cmd in ipairs(d.commands) do
-						task.spawn(handleCommand, cmd)
-					end
+				table.insert(current, { msg = msg, text = text })
+				currentSize = currentSize + #text + 1
+			end
+		end
+		if #current > 0 then
+			table.insert(bodies, { parts = current, size = currentSize })
+		end
+		for _, body in ipairs(bodies) do
+			local texts = {}
+			for i, part in ipairs(body.parts) do
+				texts[i] = part.text
+			end
+			local payload = "[" .. table.concat(texts, ",") .. "]"
+			local c, d = Transports.post(port, Link.Config.Token, payload)
+			if c == 401 then
+				return "stop", "Bad token: the token was changed in Arawad"
+			end
+			if c ~= 200 then
+				return "reset"
+			end
+			spend(#body.parts)
+			S.lastReply = os.time()
+			for _, part in ipairs(body.parts) do
+				recordSent(part.msg, #part.text)
+			end
+			if type(d) == "table" and type(d.commands) == "table" then
+				for _, cmd in ipairs(d.commands) do
+					task.spawn(handleCommand, cmd)
 				end
 			end
 		end
@@ -3663,7 +3736,12 @@ function Link:Configure(cfg)
 	if cfg.AutoStatus ~= nil then
 		self.AutoStatus = cfg.AutoStatus == true
 	end
+	ConfigChanged:Fire(c)
 	return self
+end
+
+function Link:OnConfigChanged(fn)
+	return ConfigChanged:Connect(fn)
 end
 
 function Link:Start()
@@ -4511,7 +4589,7 @@ function LinkTab.build(window, opts)
 		Description = "Copy the token from Arawad: Developer, Script Link, Token.",
 		Icon = opts.SettingsIcon,
 	})
-	settings:AddInput({
+	local tokenInput = settings:AddInput({
 		Title = "Token",
 		Description = "Kept on this PC only. Paste it here.",
 		Masked = true,
@@ -4524,7 +4602,7 @@ function LinkTab.build(window, opts)
 			persist()
 		end,
 	})
-	settings:AddInput({
+	local portInput = settings:AddInput({
 		Title = "Port",
 		Description = "Default 47890. Arawad shows the port it uses.",
 		Numeric = true,
@@ -4584,6 +4662,14 @@ function LinkTab.build(window, opts)
 			persist()
 		end,
 	})
+	tab.Maid:Give(Link:OnConfigChanged(function(c)
+		if tokenInput and tokenInput:Get() ~= c.Token then
+			tokenInput:Set(c.Token, true)
+		end
+		if portInput and portInput:Get() ~= c.Port then
+			portInput:Set(c.Port, true)
+		end
+	end))
 	local log
 	settings:AddButton({
 		Title = "Test Connection",
@@ -4662,7 +4748,29 @@ local Env = import("Env")
 local State = import("State")
 local Base64 = import("Base64")
 
-local Logo = { MaxBytes = 2 * 1024 * 1024 }
+local Logo = {
+	MaxBytes = 2 * 1024 * 1024,
+	MaxSourceBytes = 4 * 1024 * 1024,
+	DefaultLuaUrl = "https://raw.githubusercontent.com/UnflowArawad/Ui/refs/heads/main/logo.lua",
+}
+
+function Logo.parseLuaString(source)
+	if type(source) ~= "string" or #source > Logo.MaxSourceBytes then
+		return nil
+	end
+	local body = string.match(source, '^%s*return%s*"([%w%+/=%s]*)"%s*;?%s*$')
+		or string.match(source, "^%s*return%s*'([%w%+/=%s]*)'%s*;?%s*$")
+	if not body then
+		local eq, long = string.match(source, "^%s*return%s*%[(=*)%[(.-)%]%1%]%s*;?%s*$")
+		if eq and long and string.match(long, "^[%w%+/=%s]*$") then
+			body = long
+		end
+	end
+	if not body or body == "" then
+		return nil
+	end
+	return body
+end
 
 local PNG_SIGNATURE = string.char(0x89, 0x50, 0x4E, 0x47)
 
@@ -4727,8 +4835,16 @@ function Logo.resolve(opts)
 	local folder = tostring(opts.Folder or "ArawadHub")
 	local path = folder .. "/assets/logo.png"
 	local versionPath = folder .. "/assets/logo.version"
-	local version = tostring(opts.Version or "1")
 	local reasons = {}
+	local luaUrl = opts.LuaUrl
+	if luaUrl == nil and not opts.Url and not opts.Base64 then
+		luaUrl = Logo.DefaultLuaUrl
+	end
+	if luaUrl == false then
+		luaUrl = nil
+	end
+	local source = opts.Url or luaUrl or (opts.Base64 and ("base64:" .. tostring(#opts.Base64))) or "none"
+	local version = tostring(opts.Version or "1") .. "|" .. tostring(source)
 
 	local asset = asAsset(opts.AssetId) or asAsset(opts.Logo)
 	if asset then
@@ -4777,6 +4893,34 @@ function Logo.resolve(opts)
 				table.insert(reasons, tostring(derr))
 			else
 				table.insert(reasons, tostring(werr))
+			end
+		end
+	end
+
+	if type(luaUrl) == "string" and luaUrl ~= "" then
+		local body, err = Env.httpGet(luaUrl)
+		local encoded = body and Logo.parseLuaString(body)
+		if not body then
+			table.insert(reasons, "logo.lua: " .. tostring(err))
+		elseif not encoded then
+			table.insert(reasons, "logo.lua does not return a base64 string")
+		else
+			local data = Base64.decodeFast(encoded, Env.base64decode)
+			if not Logo.isPng(data) then
+				table.insert(reasons, "logo.lua is not a PNG")
+			elseif #data >= Logo.MaxBytes then
+				table.insert(reasons, "logo.lua image is larger than 2 MB")
+			else
+				local ok, werr = store(path, versionPath, version, data)
+				if ok then
+					local r, derr = display(path, data)
+					if r then
+						return r
+					end
+					table.insert(reasons, tostring(derr))
+				else
+					table.insert(reasons, tostring(werr))
+				end
 			end
 		end
 	end
@@ -5072,6 +5216,7 @@ local Maid = import("Maid")
 local Env = import("Env")
 
 local Popup = { Current = nil }
+local GAP = 6
 
 function Popup.close()
 	local cur = Popup.Current
@@ -5109,17 +5254,21 @@ function Popup.open(anchor, width, height, build, onClose)
 			return
 		end
 		local vp = Util.viewport()
-		local ap, as = anchor.AbsolutePosition, anchor.AbsoluteSize
+		local ap, as = Util.toLocal(anchor.AbsolutePosition), anchor.AbsoluteSize
 		local size = holder.AbsoluteSize
-		local x = ap.X + as.X - size.X
-		if x < 6 then
-			x = math.min(ap.X, vp.X - size.X - 6)
+		local x = ap.X
+		if x + size.X > vp.X - 6 then
+			x = ap.X + as.X - size.X
 		end
-		local y = ap.Y + as.Y + 4
-		if y + size.Y > vp.Y - 6 then
-			y = math.max(6, ap.Y - size.Y - 4)
+		x = math.clamp(x, 6, math.max(6, vp.X - size.X - 6))
+		local y = ap.Y + as.Y + GAP
+		if y + size.Y > vp.Y - 6 and ap.Y - size.Y - GAP >= 6 then
+			y = ap.Y - size.Y - GAP
+			handle.Above = true
+		else
+			handle.Above = false
 		end
-		holder.Position = UDim2.fromOffset(x, y)
+		holder.Position = UDim2.fromOffset(math.floor(x + 0.5), math.floor(y + 0.5))
 	end
 	Popup.Current = handle
 	Util.safe("Popup", build, panel, maid, handle)
@@ -5424,7 +5573,7 @@ function Section.new(tab, opts)
 				Parent = header,
 			})
 			Util.corner(btn, Theme.Sizes.radius_pill)
-			local chev = Util.glyph(btn, "chevron_down", 10, "text_muted")
+			local chev = Util.glyph(btn, "chevron_down", 10, "text_muted", nil, true)
 			chev.AnchorPoint = Vector2.new(0.5, 0.5)
 			chev.Position = UDim2.fromScale(0.5, 0.5)
 			self.Chevron = chev
@@ -5639,7 +5788,7 @@ function Sidebar:_CollapseButton(parent)
 		Parent = parent,
 	})
 	Util.corner(btn, Theme.Sizes.radius_pill)
-	local g = Util.glyph(btn, "chevron_left", 10, "text_faint")
+	local g = Util.glyph(btn, "chevron_left", 10, "text_faint", nil, true)
 	g.AnchorPoint = Vector2.new(0.5, 0.5)
 	g.Position = UDim2.fromScale(0.5, 0.5)
 	btn:SetAttribute("Glyph", true)
@@ -5713,7 +5862,7 @@ function Sidebar:AddGroup(name, opts)
 		})
 		group.Label = labelRow
 		if group.Collapsible then
-			local chev = Util.glyph(labelRow, "chevron_down", 8, "text_faint")
+			local chev = Util.glyph(labelRow, "chevron_down", 8, "text_faint", nil, true)
 			chev.AnchorPoint = Vector2.new(0, 0.5)
 			chev.Position = UDim2.new(0, 10 + #group.Name * 6, 0.5, 0)
 			group.Chevron = chev
@@ -6380,12 +6529,14 @@ Theme.Defaults = {
 	item_hover = "#2A2A2E",
 	text = "#E6E6E9",
 	text_strong = "#FFFFFF",
-	text_secondary = "#A1A1AA",
-	text_muted = "#71717A",
-	text_faint = "#52525B",
+	text_secondary = "#B9B9C2",
+	text_muted = "#8F8F99",
+	text_faint = "#6C6C76",
 	button_bg = "#131315",
 	button_border = "#26262B",
-	button_hover = "#1A1A1D",
+	button_hover = "#1C1C20",
+	button_press = "#0E0E10",
+	button_border_hover = "#3A3A41",
 	primary_bg = "#2D2D32",
 	primary_border = "#3F3F46",
 	primary_hover = "#38383E",
@@ -6426,7 +6577,7 @@ Theme.Sizes = {
 	tween = 0.15,
 }
 
-Theme.FontFamily = "rbxasset://fonts/families/Inter.json"
+Theme.FontFamily = "rbxasset://fonts/families/BuilderSans.json"
 Theme.Tokens = {}
 Theme.Bindings = {}
 Theme.FontBindings = {}
@@ -6467,7 +6618,7 @@ function Theme.clear()
 	Theme.FontBindings = {}
 end
 
-function Theme.bind(inst, prop, token)
+function Theme.bind(inst, prop, token, skipApply)
 	local list = Theme.Bindings[inst]
 	if not list then
 		list = {}
@@ -6477,6 +6628,9 @@ function Theme.bind(inst, prop, token)
 		end
 	end
 	list[prop] = token
+	if skipApply then
+		return
+	end
 	pcall(function()
 		inst[prop] = Theme.color(token)
 	end)
@@ -6490,17 +6644,17 @@ function Theme.unbind(inst, prop)
 end
 
 local styles = {
-	body = { size = 12, weight = "Medium" },
-	secondary = { size = 11, weight = "Regular" },
-	small = { size = 10, weight = "Medium" },
-	label = { size = 10, weight = "SemiBold" },
+	body = { size = 13, weight = "Medium" },
+	secondary = { size = 12, weight = "Regular" },
+	small = { size = 11, weight = "Medium" },
+	label = { size = 11, weight = "Bold" },
 	title = { size = 16, weight = "Bold" },
-	section = { size = 13, weight = "Bold" },
-	bold = { size = 12, weight = "Bold" },
-	semibold = { size = 12, weight = "SemiBold" },
+	section = { size = 14, weight = "Bold" },
+	bold = { size = 13, weight = "Bold" },
+	semibold = { size = 13, weight = "SemiBold" },
 	mono = { size = 12, mono = true },
 	mono_small = { size = 11, mono = true },
-	mono_tiny = { size = 10, mono = true },
+	mono_tiny = { size = 11, mono = true },
 	big = { size = 18, weight = "Bold" },
 }
 
@@ -6653,7 +6807,7 @@ local function place()
 	if y + size.Y > vp.Y - 6 then
 		y = m.Y - size.Y - 8
 	end
-	Tooltip.Frame.Position = UDim2.fromOffset(x, y)
+	Tooltip.Frame.Position = UDim2.fromOffset(math.floor(x), math.floor(y))
 end
 
 function Tooltip.hide(owner)
@@ -6848,6 +7002,11 @@ function Util.tween(inst, props, duration, style)
 	return tw
 end
 
+function Util.tint(inst, prop, token, duration)
+	Theme.bind(inst, prop, token, true)
+	return Util.tween(inst, { [prop] = Theme.color(token) }, duration or 0.12)
+end
+
 function Util.cancelTweens()
 	for tw in pairs(State.Tweens) do
 		pcall(function()
@@ -6864,7 +7023,7 @@ function Util.report(where, err)
 	local text = tostring(err)
 	warn("[ArawadUI] " .. tostring(where) .. ": " .. text)
 	local lib = State.Library
-	if lib and lib.Notify and os.clock() - lastErrorToast > 1 then
+	if lib and lib.Notify and not State.Destroyed and os.clock() - lastErrorToast > 1 then
 		lastErrorToast = os.clock()
 		pcall(lib.Notify, lib, { Title = tostring(where), Text = text, Type = "error" })
 	end
@@ -6912,15 +7071,27 @@ function Util.isMove(input)
 	return input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch
 end
 
+function Util.origin()
+	local layer = State.Layers.Windows
+	if layer and layer.Parent then
+		return layer.AbsolutePosition
+	end
+	return Vector2.zero
+end
+
+function Util.toLocal(absolute)
+	return absolute - Util.origin()
+end
+
 function Util.inputPos(input)
 	local p = Vector2.new(input.Position.X, input.Position.Y)
 	local ok, inset = pcall(function()
 		return Env.GuiService:GetGuiInset()
 	end)
 	if ok and typeof(inset) == "Vector2" then
-		return p + inset
+		p = p + inset
 	end
-	return p
+	return p + Util.origin()
 end
 
 function Util.mousePos()
@@ -7071,9 +7242,14 @@ function Util.unjson(s)
 	return nil
 end
 
-function Util.glyph(parent, kind, size, token, bgToken)
+function Util.glyph(parent, kind, size, token, bgToken, rotatable)
 	size = size or 12
-	local holder = Util.frame(parent, { Size = UDim2.fromOffset(size, size), Name = "Glyph" })
+	local holder
+	if rotatable then
+		holder = Util.new("CanvasGroup", { Size = UDim2.fromOffset(size, size), BackgroundTransparency = 1, Name = "Glyph", Parent = parent })
+	else
+		holder = Util.frame(parent, { Size = UDim2.fromOffset(size, size), Name = "Glyph" })
+	end
 	local thick = math.max(1, math.floor(size / 8 + 0.5))
 	local function bar(w, h, x, y, rot)
 		local f = Util.new("Frame", {
@@ -7175,53 +7351,84 @@ function Util.icon(parent, spec, size, token, fallback)
 end
 
 local buttonStyles = {
-	Default = { bg = "button_bg", border = "button_border", hover = "button_hover", text = "text" },
-	Primary = { bg = "primary_bg", border = "primary_border", hover = "primary_hover", text = "text_strong" },
-	Danger = { bg = "button_bg", border = "red", hover = "button_hover", text = "red" },
-	Ghost = { bg = "button_bg", border = "button_bg", hover = "button_hover", text = "text_secondary" },
+	Default = { bg = "button_bg", border = "button_border", hover = "button_hover", hoverBorder = "button_border_hover", press = "button_press", text = "text" },
+	Primary = { bg = "primary_bg", border = "primary_border", hover = "primary_hover", hoverBorder = "text_faint", press = "button_hover", text = "text_strong" },
+	Danger = { bg = "button_bg", border = "red", hover = "button_hover", hoverBorder = "red", press = "button_press", text = "red" },
+	Ghost = { bg = "button_bg", border = "button_bg", hover = "button_hover", hoverBorder = "button_border", press = "button_press", text = "text_secondary" },
 }
 
 function Util.button(parent, opts, maid)
 	opts = opts or {}
 	local style = buttonStyles[opts.Style or "Default"] or buttonStyles.Default
+	local height = opts.Height or 30
 	local btn = Util.new("TextButton", {
 		AutoButtonColor = false,
 		Text = "",
-		Size = UDim2.fromOffset(opts.Width or 0, opts.Height or 28),
+		Size = UDim2.fromOffset(opts.Width or 0, height),
 		AutomaticSize = opts.Width and Enum.AutomaticSize.None or Enum.AutomaticSize.X,
 		Theme = { BackgroundColor3 = style.bg },
 		Parent = parent,
 	})
 	Util.corner(btn, Theme.Sizes.radius_control)
 	local stroke = Util.stroke(btn, style.border)
-	if opts.Style == "Danger" then
-		stroke.Transparency = 0.55
-	end
-	Util.pad(btn, 0, 10, 0, 10)
-	local row = Util.list(btn, "H", 6, Enum.HorizontalAlignment.Center, Enum.VerticalAlignment.Center)
-	row.Parent = btn
+	local restStroke = opts.Style == "Danger" and 0.6 or 0
+	stroke.Transparency = restStroke
+	Util.pad(btn, 0, 12, 0, 12)
+	Util.list(btn, "H", 6, Enum.HorizontalAlignment.Center, Enum.VerticalAlignment.Center)
+	Util.new("UISizeConstraint", { MinSize = Vector2.new(height + 8, height), Parent = btn })
 	if opts.Icon then
 		Util.icon(btn, opts.Icon, 13, style.text, opts.IconFallback)
 	end
-	local label = Util.text(btn, opts.Text or "", opts.Style == "Primary" and "semibold" or "body", style.text)
+	local label = Util.text(btn, opts.Text or "", "semibold", style.text, {
+		Size = UDim2.new(0, 0, 1, 0),
+		AutomaticSize = Enum.AutomaticSize.X,
+	})
 	label.LayoutOrder = 2
-	local hovering = false
+	local state = { hover = false, down = false, disabled = false }
 	local function paint()
-		Theme.bind(btn, "BackgroundColor3", hovering and style.hover or style.bg)
+		local bg = style.bg
+		if not state.disabled and state.down then
+			bg = style.press
+		elseif not state.disabled and state.hover then
+			bg = style.hover
+		end
+		Util.tint(btn, "BackgroundColor3", bg)
+		Util.tint(stroke, "Color", (state.hover and not state.disabled) and style.hoverBorder or style.border)
+		Util.tween(stroke, { Transparency = (state.hover and not state.disabled) and 0 or restStroke }, 0.12)
+		Util.tween(btn, { BackgroundTransparency = state.disabled and 0.5 or 0 }, 0.12)
+		Util.tween(label, { TextTransparency = state.disabled and 0.5 or 0 }, 0.12)
 	end
 	if maid then
 		maid:Connect(btn.MouseEnter, function()
-			hovering = true
+			state.hover = true
 			paint()
 		end)
 		maid:Connect(btn.MouseLeave, function()
-			hovering = false
+			state.hover = false
+			state.down = false
 			paint()
+		end)
+		maid:Connect(btn.InputBegan, function(input)
+			if Util.isPress(input) then
+				state.down = true
+				paint()
+			end
+		end)
+		maid:Connect(btn.InputEnded, function(input)
+			if Util.isPress(input) then
+				state.down = false
+				paint()
+			end
 		end)
 	end
 	local obj = { Instance = btn, Label = label }
 	function obj.SetText(text)
 		label.Text = tostring(text)
+	end
+	function obj.SetDisabled(b)
+		state.disabled = b == true
+		btn.Active = not state.disabled
+		paint()
 	end
 	return obj
 end
@@ -7247,6 +7454,10 @@ function Util.popupPanel(parent, size, token)
 end
 
 function Util.viewport()
+	local layer = State.Layers.Windows
+	if layer and layer.Parent and layer.AbsoluteSize.X > 0 then
+		return layer.AbsoluteSize
+	end
 	local cam = workspace.CurrentCamera
 	if cam then
 		return cam.ViewportSize
@@ -7343,10 +7554,10 @@ function Window.new(library, opts)
 	size = Vector2.new(math.clamp(size.X, minSize.X, math.max(minSize.X, vp.X - 20)), math.clamp(size.Y, minSize.Y, math.max(minSize.Y, vp.Y - 20)))
 	self.MinSize = minSize
 
+	size = Vector2.new(math.floor(size.X), math.floor(size.Y))
 	local main = Util.new("Frame", {
 		Name = "Window",
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.5),
+		Position = UDim2.fromOffset(math.floor((vp.X - size.X) / 2), math.floor((vp.Y - size.Y) / 2)),
 		Size = UDim2.fromOffset(size.X, size.Y),
 		Active = true,
 		Theme = { BackgroundColor3 = "app_bg" },
@@ -7464,7 +7675,7 @@ function Window.new(library, opts)
 				return
 			end
 			dragStart = at
-			posStart = main.AbsolutePosition + main.AbsoluteSize / 2
+			posStart = Util.toLocal(main.AbsolutePosition)
 		end,
 		onMove = function(pos)
 			if not dragStart or self.Maximized then
@@ -7472,8 +7683,10 @@ function Window.new(library, opts)
 			end
 			local target = posStart + (pos - dragStart)
 			local view = Util.viewport()
-			target = Vector2.new(math.clamp(target.X, 40, view.X - 40), math.clamp(target.Y, 20, view.Y - 20))
-			main.Position = UDim2.fromOffset(target.X, target.Y)
+			local w = main.AbsoluteSize.X
+			local x = math.clamp(target.X, 80 - w, view.X - 80)
+			local y = math.clamp(target.Y, 0, view.Y - Theme.Sizes.titlebar)
+			main.Position = UDim2.fromOffset(math.floor(x + 0.5), math.floor(y + 0.5))
 		end,
 		onEnd = function()
 			dragStart = nil
@@ -7520,7 +7733,7 @@ function Window.new(library, opts)
 				end
 				gripStart = Util.inputPos(input)
 				sizeStart = main.AbsoluteSize
-				centerStart = main.AbsolutePosition
+				centerStart = Util.toLocal(main.AbsolutePosition)
 			end,
 			onMove = function(pos)
 				if not gripStart or self.Maximized then
@@ -7528,10 +7741,9 @@ function Window.new(library, opts)
 				end
 				local view = Util.viewport()
 				local d = pos - gripStart
-				local w = math.clamp(sizeStart.X + d.X, self.MinSize.X, view.X - 8)
-				local h = math.clamp(sizeStart.Y + d.Y, self.MinSize.Y, view.Y - 8)
+				local w = math.floor(math.clamp(sizeStart.X + d.X, self.MinSize.X, math.max(self.MinSize.X, view.X - centerStart.X - 4)) + 0.5)
+				local h = math.floor(math.clamp(sizeStart.Y + d.Y, self.MinSize.Y, math.max(self.MinSize.Y, view.Y - centerStart.Y - 4)) + 0.5)
 				main.Size = UDim2.fromOffset(w, h)
-				main.Position = UDim2.fromOffset(centerStart.X + w / 2, centerStart.Y + h / 2)
 			end,
 			onEnd = function()
 				gripStart = nil
@@ -7557,7 +7769,7 @@ function Window.new(library, opts)
 	Util.drag(mini, self.Maid, {
 		onStart = function(input)
 			miniStart = Util.inputPos(input)
-			miniPos = mini.AbsolutePosition
+			miniPos = Util.toLocal(mini.AbsolutePosition)
 			moved = false
 		end,
 		onMove = function(pos)
@@ -7569,7 +7781,7 @@ function Window.new(library, opts)
 				moved = true
 			end
 			local view = Util.viewport()
-			mini.Position = UDim2.fromOffset(math.clamp(miniPos.X + d.X, 0, view.X - 44), math.clamp(miniPos.Y + d.Y, 0, view.Y - 44))
+			mini.Position = UDim2.fromOffset(math.floor(math.clamp(miniPos.X + d.X, 0, view.X - 44)), math.floor(math.clamp(miniPos.Y + d.Y, 0, view.Y - 44)))
 		end,
 		onEnd = function()
 			miniStart = nil
@@ -7602,8 +7814,15 @@ function Window.new(library, opts)
 		local token = state == "Linked" and "green" or (state == "Connecting" and "amber" or (state == "Error" and "red" or "text_faint"))
 		Theme.bind(dot, "BackgroundColor3", token)
 	end))
-	if opts.Logo or opts.LogoUrl or opts.LogoBase64 or opts.LogoAssetId then
-		self:SetLogo({ Logo = opts.Logo, Url = opts.LogoUrl, Base64 = opts.LogoBase64, AssetId = opts.LogoAssetId, Version = opts.LogoVersion })
+	if opts.Logo ~= false then
+		self:SetLogo({
+			Logo = opts.Logo,
+			Url = opts.LogoUrl,
+			LuaUrl = opts.LogoLuaUrl,
+			Base64 = opts.LogoBase64,
+			AssetId = opts.LogoAssetId,
+			Version = opts.LogoVersion,
+		})
 	end
 	if opts.AutoLoadConfig ~= false then
 		self.Maid:Give(task.delay(tonumber(opts.AutoLoadDelay) or 1, function()
@@ -7632,7 +7851,7 @@ function Window:_SetImageLogo(result)
 	for _, c in ipairs(self.LogoHolder:GetChildren()) do
 		c:Destroy()
 	end
-	local h = tonumber(self.Options.LogoHeight) or 14
+	local h = tonumber(self.Options.LogoHeight) or 16
 	local w
 	if result.Width and result.Height and result.Height > 0 then
 		w = math.floor(h * result.Width / result.Height + 0.5)
@@ -7658,6 +7877,7 @@ function Window:SetLogo(source)
 		opts = {
 			Logo = source.Logo,
 			Url = source.Url,
+			LuaUrl = source.LuaUrl,
 			Base64 = source.Base64,
 			AssetId = source.AssetId,
 			Version = source.Version or self.Options.LogoVersion,
@@ -7870,8 +8090,8 @@ end
 function Window:Minimize()
 	self.Minimized = true
 	Popup.close()
-	local p = self.Main.AbsolutePosition
-	self.MiniButton.Position = UDim2.fromOffset(math.max(0, p.X), math.max(0, p.Y))
+	local p = Util.toLocal(self.Main.AbsolutePosition)
+	self.MiniButton.Position = UDim2.fromOffset(math.floor(math.max(0, p.X)), math.floor(math.max(0, p.Y)))
 	return self:SetVisible(true)
 end
 
@@ -7884,12 +8104,12 @@ function Window:ToggleMaximize()
 	if self.Maximized then
 		self.Maximized = false
 		self.Main.Size = self._PrevSize or self.Main.Size
-		self.Main.Position = self._PrevPos or UDim2.fromScale(0.5, 0.5)
+		self.Main.Position = self._PrevPos or UDim2.fromOffset(8, 8)
 	else
 		self.Maximized = true
 		self._PrevSize = self.Main.Size
 		self._PrevPos = self.Main.Position
-		self.Main.Position = UDim2.fromScale(0.5, 0.5)
+		self.Main.Position = UDim2.fromOffset(8, 8)
 		self.Main.Size = UDim2.new(1, -16, 1, -16)
 	end
 	return self
@@ -8029,6 +8249,9 @@ function ArawadUI:CreateWindow(opts)
 end
 
 function ArawadUI:Notify(opts)
+	if State.Destroyed then
+		return nil
+	end
 	if not State.Gui then
 		self:_EnsureGui()
 	end
@@ -8036,6 +8259,9 @@ function ArawadUI:Notify(opts)
 end
 
 function ArawadUI:Dialog(opts)
+	if State.Destroyed then
+		return nil
+	end
 	if not State.Gui then
 		self:_EnsureGui()
 	end
