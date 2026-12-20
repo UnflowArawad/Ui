@@ -435,14 +435,22 @@ function ConfigTab.build(window, opts)
 	})
 
 	local ui = tab:AddSection({ Title = "Interface", Description = "Window behaviour.", Icon = opts.InterfaceIcon })
-	ui:AddKeybind({
+	window._ToggleKeybind = ui:AddKeybind({
 		Title = "Toggle UI",
-		Description = "Shows or hides the window.",
+		Description = "Hides or shows the whole UI, including the dock.",
 		Default = window.ToggleKey and window.ToggleKey.Name or "RightShift",
 		ChangedCallback = function(key)
 			if key ~= "None" then
 				window:SetToggleKey(key)
 			end
+		end,
+	})
+	ui:AddToggle({
+		Title = "Shadows",
+		Description = "Soft shadows under the window, dock, popups and toasts.",
+		Default = Theme.Shadow.enabled,
+		Callback = function(v)
+			window:SetShadows(v)
 		end,
 	})
 	ui:AddToggle({
@@ -563,7 +571,7 @@ function Dialog.show(opts)
 	maid:Connect(backdrop.Activated, close)
 
 	local width = math.min(tonumber(opts.Width) or 420, Util.viewport().X - 32)
-	local holder, panel = Util.popupPanel(layer, UDim2.fromOffset(width, 0), "panel_bg")
+	local holder, panel, shadow = Util.popupPanel(layer, UDim2.fromOffset(width, 0), "panel_bg", 6)
 	maid:Give(holder)
 	holder.AnchorPoint = Vector2.new(0.5, 0.5)
 	holder.Position = UDim2.fromScale(0.5, 0.5)
@@ -573,6 +581,9 @@ function Dialog.show(opts)
 		holder.Size = UDim2.fromOffset(width, panel.AbsoluteSize.Y)
 	end)
 	panel:FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(0, Theme.Sizes.radius_modal)
+	if shadow then
+		shadow:SetRadius(Theme.Sizes.radius_modal)
+	end
 	Util.pad(panel, 16, 16, 16, 16)
 	Util.list(panel, "V", 12)
 
@@ -759,15 +770,6 @@ function Dock.new(window, opts)
 	})
 	self.Maid:Give(holder)
 	self.Holder = holder
-	local shadow = Util.new("Frame", {
-		Size = UDim2.new(1, 8, 1, 10),
-		Position = UDim2.fromOffset(-4, 1),
-		BackgroundTransparency = 0.72,
-		Theme = { BackgroundColor3 = "shadow" },
-		Parent = holder,
-	})
-	Util.corner(shadow, Theme.Sizes.radius_panel + 3)
-	self.Shadow = shadow
 	local panel = Util.new("CanvasGroup", {
 		Size = UDim2.fromOffset(0, HEIGHT),
 		AutomaticSize = Enum.AutomaticSize.X,
@@ -776,6 +778,7 @@ function Dock.new(window, opts)
 	})
 	Util.corner(panel, Theme.Sizes.radius_panel)
 	Util.stroke(panel, "border")
+	self.Shadow = Util.Shadow.new(panel, { Radius = Theme.Sizes.radius_panel, Parent = holder })
 	Util.pad(panel, 0, 4, 0, 10)
 	Util.list(panel, "H", 10, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
 	self.Panel = panel
@@ -1079,30 +1082,28 @@ function Dock:AddStat(def)
 	return self
 end
 
-function Dock:Show(animated)
+function Dock:Show(animated, duration)
+	duration = duration or 0.18
 	self.Visible = true
 	self:Refresh()
 	self.Holder.Visible = true
 	if animated then
 		self.Panel.GroupTransparency = 1
-		self.Shadow.BackgroundTransparency = 1
-		Util.tween(self.Panel, { GroupTransparency = 0 }, 0.18)
-		Util.tween(self.Shadow, { BackgroundTransparency = 0.72 }, 0.18)
+		Util.tween(self.Panel, { GroupTransparency = 0 }, duration)
 	else
 		self.Panel.GroupTransparency = 0
-		self.Shadow.BackgroundTransparency = 0.72
 	end
 end
 
-function Dock:Hide(animated)
+function Dock:Hide(animated, duration)
+	duration = duration or 0.18
 	self.Visible = false
 	if not animated then
 		self.Holder.Visible = false
 		return
 	end
-	Util.tween(self.Panel, { GroupTransparency = 1 }, 0.18)
-	Util.tween(self.Shadow, { BackgroundTransparency = 1 }, 0.18)
-	task.delay(0.19, function()
+	Util.tween(self.Panel, { GroupTransparency = 1 }, duration)
+	task.delay(duration + 0.01, function()
 		if not self.Visible and self.Holder.Parent then
 			self.Holder.Visible = false
 		end
@@ -2456,6 +2457,7 @@ local Util = import("Util")
 local Env = import("Env")
 local Base = import("Elements/Base")
 local KeyInput = import("KeyInput")
+local State = import("State")
 
 local MODES = { Toggle = true, Hold = true, Always = true }
 
@@ -2558,11 +2560,25 @@ local function new(section, opts)
 		return self.Active
 	end
 
+	local marked = false
+	local function mark(on)
+		if on and not marked then
+			marked = true
+			State.KeyListening = (State.KeyListening or 0) + 1
+		elseif not on and marked then
+			marked = false
+			State.KeyListening = math.max(0, (State.KeyListening or 1) - 1)
+		end
+	end
+	self.Maid:Give(function()
+		mark(false)
+	end)
 	self.Maid:Connect(button.Activated, function()
 		if not self:Enabled() then
 			return
 		end
 		listening = true
+		mark(true)
 		Theme.bind(stroke, "Color", "primary_border")
 		self:Render(self.Value)
 	end)
@@ -2577,12 +2593,14 @@ local function new(section, opts)
 			local name = keyName(input)
 			if input.KeyCode == Enum.KeyCode.Escape then
 				listening = false
+				task.defer(mark, false)
 				Theme.bind(stroke, "Color", "button_border")
 				changed("None")
 				return
 			end
 			if name and name ~= "Unknown" then
 				listening = false
+				task.defer(mark, false)
 				Theme.bind(stroke, "Color", "button_border")
 				changed(self:Normalize(name))
 			end
@@ -3960,7 +3978,7 @@ function KeyInput.isReserved(key)
 end
 
 function KeyInput.isCapturing()
-	return KeyInput.CaptureState ~= nil or KeyInput.Swallowing
+	return KeyInput.CaptureState ~= nil or KeyInput.Swallowing or (State.KeyListening or 0) > 0
 end
 
 local function release(bind)
@@ -6256,6 +6274,9 @@ function Notify.show(opts)
 		warn("[ArawadUI] " .. tostring(opts.Title or "") .. " " .. tostring(opts.Text or ""))
 		return nil
 	end
+	if State.UIHidden and State.NotifyWhenHidden == false then
+		return nil
+	end
 	while #Notify.Active >= Notify.Max do
 		dismiss(Notify.Active[1])
 	end
@@ -6276,6 +6297,7 @@ function Notify.show(opts)
 		Parent = holder,
 	})
 	Util.corner(card, Theme.Sizes.radius_panel)
+	Util.Shadow.new(card, { Radius = Theme.Sizes.radius_panel, Cap = 4, Parent = holder })
 	Util.stroke(card, "border")
 	Util.pad(card, 12, 12, 12, 12)
 	local row = Util.frame(card, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y })
@@ -8250,6 +8272,20 @@ Theme.Sizes = {
 	tween = 0.15,
 }
 
+Theme.ShadowDefaults = { spread = 6, alpha = 0.9 }
+Theme.Shadow = { spread = 6, alpha = 0.9, enabled = true }
+Theme.ShadowListeners = {}
+
+function Theme.onShadowChanged(fn)
+	table.insert(Theme.ShadowListeners, fn)
+end
+
+local function shadowChanged()
+	for _, fn in ipairs(Theme.ShadowListeners) do
+		pcall(fn)
+	end
+end
+
 Theme.Density = {
 	Compact = {
 		name = "Compact",
@@ -8445,22 +8481,40 @@ function Theme.set(overrides)
 	if type(overrides) ~= "table" then
 		return
 	end
+	local shadowTouched = false
 	for k, v in pairs(overrides) do
 		if Theme.Defaults[k] ~= nil then
 			local c = toColor(v)
 			if c then
 				Theme.Tokens[k] = c
 			end
+		elseif k == "shadow_spread" and tonumber(v) then
+			Theme.Shadow.spread = math.clamp(math.floor(tonumber(v)), 0, 12)
+			shadowTouched = true
+		elseif k == "shadow_alpha" and tonumber(v) then
+			Theme.Shadow.alpha = math.clamp(tonumber(v), 0.5, 0.99)
+			shadowTouched = true
 		end
 	end
 	Theme.reapply()
+	if shadowTouched then
+		shadowChanged()
+	end
+end
+
+function Theme.setShadowEnabled(b)
+	Theme.Shadow.enabled = b ~= false
+	shadowChanged()
 end
 
 function Theme.reset()
 	for k, v in pairs(Theme.Defaults) do
 		Theme.Tokens[k] = toColor(v)
 	end
+	Theme.Shadow.spread = Theme.ShadowDefaults.spread
+	Theme.Shadow.alpha = Theme.ShadowDefaults.alpha
 	Theme.reapply()
+	shadowChanged()
 end
 
 function Theme.overrides()
@@ -8470,6 +8524,12 @@ function Theme.overrides()
 		if def and v ~= def then
 			out[k] = "#" .. v:ToHex():upper()
 		end
+	end
+	if Theme.Shadow.spread ~= Theme.ShadowDefaults.spread then
+		out.shadow_spread = Theme.Shadow.spread
+	end
+	if Theme.Shadow.alpha ~= Theme.ShadowDefaults.alpha then
+		out.shadow_alpha = Theme.Shadow.alpha
 	end
 	return out
 end
@@ -9186,16 +9246,201 @@ function Util.button(parent, opts, maid)
 	return obj
 end
 
-function Util.popupPanel(parent, size, token)
-	local holder = Util.frame(parent, { Size = size, Name = "Popup" })
-	local shadow = Util.new("Frame", {
-		Size = UDim2.new(1, 10, 1, 12),
-		Position = UDim2.fromOffset(-5, 0),
-		BackgroundTransparency = 0.72,
-		Theme = { BackgroundColor3 = "shadow" },
-		Parent = holder,
+local Shadow = {}
+Shadow.__index = Shadow
+Util.Shadow = Shadow
+Util.Shadows = {}
+
+local SHADOW_OFFSET = 2
+local SHADOW_OUTER_ALPHA = 0.98
+
+function Shadow.new(target, opts)
+	opts = opts or {}
+	local parent = opts.Parent or target.Parent
+	if not parent then
+		return nil
+	end
+	local self = setmetatable({
+		Target = target,
+		Radius = opts.Radius or Theme.Sizes.radius_panel,
+		Cap = opts.Cap,
+		Fade = 0,
+		Layers = {},
+		Connections = {},
+	}, Shadow)
+	local container = Util.new("Frame", {
+		Name = "Shadow",
+		BackgroundTransparency = 1,
+		Active = false,
+		Interactable = false,
+		Size = UDim2.fromScale(1, 1),
+		Parent = parent,
 	})
-	Util.corner(shadow, Theme.Sizes.radius_panel + 4)
+	self.Container = container
+	Util.new("UIScale", { Scale = 1, Parent = container }).Name = "ShadowScale"
+	self.Scale = container:FindFirstChildOfClass("UIScale")
+	Util.Shadows[self] = true
+	local function watch(signal, fn)
+		local c = signal:Connect(fn)
+		table.insert(self.Connections, c)
+	end
+	local function sync()
+		self:Sync()
+	end
+	for _, prop in ipairs({ "Position", "Size", "AnchorPoint", "AbsoluteSize", "AutomaticSize", "Visible", "ZIndex" }) do
+		watch(target:GetPropertyChangedSignal(prop), sync)
+	end
+	if target:IsA("CanvasGroup") then
+		watch(target:GetPropertyChangedSignal("GroupTransparency"), function()
+			self:SetFade(target.GroupTransparency)
+		end)
+		self.Fade = tonumber(target.GroupTransparency) or 0
+	end
+	watch(target.Destroying, function()
+		self:Destroy()
+	end)
+	self:Rebuild()
+	self:Sync()
+	return self
+end
+
+function Shadow:Spread()
+	local spread = Theme.Shadow.spread
+	if self.Cap then
+		spread = math.min(spread, self.Cap)
+	end
+	return math.max(0, spread)
+end
+
+function Shadow:Extent()
+	local spread = self:Spread()
+	if spread == 0 or not Theme.Shadow.enabled then
+		return 0
+	end
+	local offset = math.min(SHADOW_OFFSET, math.max(0, spread - 1))
+	return (spread - offset) + offset
+end
+
+function Shadow:_ApplyAlpha()
+	local n = #self.Layers
+	local alpha = Theme.Shadow.alpha
+	for i, layer in ipairs(self.Layers) do
+		local t = n > 1 and (i - 1) / (n - 1) or 0
+		local base = alpha + (SHADOW_OUTER_ALPHA - alpha) * t
+		layer.BackgroundTransparency = 1 - (1 - base) * (1 - self.Fade)
+	end
+end
+
+function Shadow:Rebuild()
+	for _, layer in ipairs(self.Layers) do
+		layer:Destroy()
+	end
+	self.Layers = {}
+	local spread = self:Spread()
+	if spread == 0 then
+		return
+	end
+	local offset = math.min(SHADOW_OFFSET, math.max(0, spread - 1))
+	local n = spread - offset
+	for i = n, 1, -1 do
+		local layer = Util.new("Frame", {
+			Name = "ShadowLayer",
+			Active = false,
+			Interactable = false,
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, 2 * i, 1, 2 * i),
+			Position = UDim2.fromOffset(-i, -i + offset),
+			LayoutOrder = i,
+			Theme = { BackgroundColor3 = "shadow" },
+			Parent = self.Container,
+		})
+		Util.corner(layer, self.Radius + i)
+		self.Layers[i] = layer
+	end
+	self:_ApplyAlpha()
+end
+
+function Shadow:SetRadius(radius)
+	self.Radius = radius
+	self:Rebuild()
+end
+
+function Shadow:SetFade(fade)
+	self.Fade = math.clamp(tonumber(fade) or 0, 0, 1)
+	self:_ApplyAlpha()
+end
+
+function Shadow:Sync()
+	local container, target = self.Container, self.Target
+	if not container or not container.Parent or not target.Parent then
+		return
+	end
+	container.AnchorPoint = target.AnchorPoint
+	container.Position = target.Position
+	local auto = target.AutomaticSize
+	if auto ~= nil and auto ~= Enum.AutomaticSize.None then
+		local a = target.AbsoluteSize
+		container.Size = UDim2.fromOffset(a.X, a.Y)
+	else
+		container.Size = target.Size
+	end
+	container.ZIndex = target.ZIndex - 1
+	container.Visible = Theme.Shadow.enabled and target.Visible and self:Spread() > 0
+end
+
+function Shadow:AnimateTo(fade, scale, duration)
+	if not self.Container or not self.Container.Parent then
+		return
+	end
+	if not self.Proxy then
+		local proxy = Util.new("Frame", { Name = "ShadowProxy", Visible = false, BackgroundTransparency = self.Fade, Parent = self.Container })
+		self.Proxy = proxy
+		table.insert(self.Connections, proxy:GetPropertyChangedSignal("BackgroundTransparency"):Connect(function()
+			self:SetFade(proxy.BackgroundTransparency)
+		end))
+	end
+	Util.tween(self.Proxy, { BackgroundTransparency = fade }, duration)
+	if scale then
+		Util.tween(self.Scale, { Scale = scale }, duration)
+	end
+end
+
+function Shadow:Reset()
+	if self.Proxy then
+		self.Proxy.BackgroundTransparency = 0
+	end
+	self.Scale.Scale = 1
+	self:SetFade(0)
+end
+
+function Shadow:Destroy()
+	if self.Destroyed then
+		return
+	end
+	self.Destroyed = true
+	Util.Shadows[self] = nil
+	for _, c in ipairs(self.Connections) do
+		c:Disconnect()
+	end
+	self.Connections = {}
+	if self.Container then
+		self.Container:Destroy()
+	end
+end
+
+function Util.refreshShadows()
+	for shadow in pairs(Util.Shadows) do
+		shadow:Rebuild()
+		shadow:Sync()
+	end
+end
+
+Theme.onShadowChanged(function()
+	Util.refreshShadows()
+end)
+
+function Util.popupPanel(parent, size, token, cap)
+	local holder = Util.frame(parent, { Size = size, Name = "Popup" })
 	local panel = Util.new("Frame", {
 		Size = UDim2.fromScale(1, 1),
 		Theme = { BackgroundColor3 = token or "popup_bg" },
@@ -9203,6 +9448,7 @@ function Util.popupPanel(parent, size, token)
 	})
 	Util.corner(panel, Theme.Sizes.radius_panel)
 	Util.stroke(panel, "border")
+	local shadow = Shadow.new(panel, { Radius = Theme.Sizes.radius_panel, Cap = cap or 4, Parent = holder })
 	return holder, panel, shadow
 end
 
@@ -9252,6 +9498,8 @@ local Perf = import("Perf")
 
 local Window = {}
 Window.__index = Window
+
+local QUICK = 0.12
 
 local function toVector(v, fallback)
 	if typeof(v) == "Vector2" then
@@ -9326,6 +9574,12 @@ function Window.new(library, opts)
 	Util.stroke(main, "border")
 	self.Maid:Give(main)
 	self.Main = main
+	local shadowsOn = opts.Shadow ~= "None"
+	if type(ui.shadows) == "boolean" then
+		shadowsOn = ui.shadows
+	end
+	Theme.setShadowEnabled(shadowsOn)
+	self.Shadow = Util.Shadow.new(main, { Radius = Theme.Sizes.radius_panel })
 
 	local titlebar = Util.new("Frame", {
 		Size = UDim2.new(1, 0, 0, Theme.Sizes.titlebar),
@@ -9517,18 +9771,12 @@ function Window.new(library, opts)
 	self.Dock = Dock.new(self, { DockStats = opts.DockStats, DockPosition = opts.DockPosition, SavedPosition = ui.dockPos })
 
 	self.Maid:Connect(Env.UserInputService.InputBegan, function(input, processed)
-		if processed or Env.UserInputService:GetFocusedTextBox() or KeyInput.isCapturing() then
+		if Env.UserInputService:GetFocusedTextBox() or KeyInput.isCapturing() then
 			return
 		end
-		if input.KeyCode == self.ToggleKey then
-			if not self.Visible then
-				self:SetVisible(true)
-			elseif self.Minimized then
-				self:Restore()
-			else
-				self:Minimize()
-			end
-		elseif input.KeyCode == Enum.KeyCode.K and self.SearchEnabled then
+		if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == self.ToggleKey then
+			self:SetVisible(not self.Visible)
+		elseif not processed and input.KeyCode == Enum.KeyCode.K and self.SearchEnabled then
 			local uis = Env.UserInputService
 			if uis:IsKeyDown(Enum.KeyCode.LeftControl) or uis:IsKeyDown(Enum.KeyCode.RightControl) then
 				Search.open(self)
@@ -9538,8 +9786,12 @@ function Window.new(library, opts)
 
 	self:_SetTextLogo()
 	Perf.start()
-	if ui.minimized == true then
+	State.NotifyWhenHidden = opts.NotifyWhenHidden ~= false
+	if ui.minimized == true and self.DockVisible and self.MinimizeMode == "Dock" then
 		self:Minimize(true)
+	end
+	if opts.StartHidden == true then
+		self:SetVisible(false, true)
 	end
 	if ui.sidebarCollapsed then
 		self.Sidebar:SetCollapsed(true)
@@ -9779,12 +10031,20 @@ function Window:SetToggleKey(key)
 	if k then
 		self.ToggleKey = k
 		Config.writeUi({ toggleKey = k.Name })
+		local element = self._ToggleKeybind
+		if element and not element.Destroyed and element:Get() ~= k.Name then
+			element:Set(k.Name, true)
+		end
 	end
 	return self
 end
 
+function Window:_DockAvailable()
+	return self.MinimizeMode == "Dock" and self.DockVisible
+end
+
 function Window:_ApplyVisibility()
-	local showDock = self.Visible and self.Minimized and self.MinimizeMode == "Dock" and self.DockVisible
+	local showDock = self.Visible and self.Minimized and self:_DockAvailable()
 	if showDock and not self.Dock.Visible then
 		self.Dock:Show(false)
 	elseif not showDock and self.Dock.Visible then
@@ -9795,14 +10055,39 @@ function Window:_ApplyVisibility()
 	end
 end
 
-function Window:SetVisible(b)
-	self.Visible = b ~= false
-	if not self.Visible then
+function Window:_Transition(show, instant)
+	if self.Minimized then
+		if not self:_DockAvailable() then
+			return
+		end
+		if show then
+			self.Dock:Show(not instant, QUICK)
+		else
+			self.Dock:Hide(not instant, QUICK)
+		end
+		return
+	end
+	if instant then
+		self:_FinishAnimation()
+		self.Main.Visible = show
+	else
+		self:_AnimateMain(show, true)
+	end
+end
+
+function Window:SetVisible(b, instant)
+	b = b ~= false
+	if self.Destroyed or b == self.Visible then
+		return self
+	end
+	self.Visible = b
+	State.UIHidden = not b
+	if not b then
 		Popup.close()
 		Tooltip.hide()
 		KeyInput.cancel()
 	end
-	self:_ApplyVisibility()
+	self:_Transition(b, instant)
 	return self
 end
 
@@ -9822,6 +10107,10 @@ function Window:IsMinimized()
 	return self.Minimized
 end
 
+function Window:IsHidden()
+	return not self.Visible
+end
+
 function Window:_FinishAnimation()
 	local anim = self._Anim
 	if not anim then
@@ -9836,15 +10125,20 @@ function Window:_FinishAnimation()
 	if self.Scale then
 		self.Scale.Scale = 1
 	end
+	if self.Shadow then
+		self.Shadow:Reset()
+	end
 	self.Main.Visible = self.Visible and not self.Minimized
 end
 
-function Window:_AnimateMain(show)
+function Window:_AnimateMain(show, quick)
 	self:_FinishAnimation()
 	if not self.Visible or not State.Layers.Windows then
 		self.Main.Visible = self.Visible and show
 		return
 	end
+	local duration = quick and QUICK or 0.18
+	local from = quick and 1 or 0.94
 	if not self.Scale then
 		self.Scale = Util.new("UIScale", { Scale = 1, Parent = self.Main })
 	end
@@ -9860,10 +10154,16 @@ function Window:_AnimateMain(show)
 	self._Animating = true
 	self.Main.Visible = true
 	self.Main.Parent = group
-	self.Scale.Scale = show and 0.94 or 1
-	Util.tween(group, { GroupTransparency = show and 0 or 1 }, 0.18)
-	Util.tween(self.Scale, { Scale = show and 1 or 0.94 }, 0.18)
-	task.delay(0.19, function()
+	self.Scale.Scale = (show and not quick) and from or 1
+	if self.Shadow then
+		self.Shadow:SetFade(show and 1 or 0)
+		self.Shadow:AnimateTo(show and 0 or 1, quick and 1 or (show and 1 or from), duration)
+	end
+	Util.tween(group, { GroupTransparency = show and 0 or 1 }, duration)
+	if not quick then
+		Util.tween(self.Scale, { Scale = show and 1 or from }, duration)
+	end
+	task.delay(duration + 0.01, function()
 		if self._Anim == anim then
 			self:_FinishAnimation()
 		end
@@ -9874,19 +10174,24 @@ function Window:Minimize(instant)
 	if self.Minimized or self.Destroyed then
 		return self
 	end
+	if not self:_DockAvailable() then
+		return self:SetVisible(false, instant)
+	end
 	self.Minimized = true
+	self:_SaveUi({ minimized = true })
+	if not self.Visible then
+		return self
+	end
 	Popup.close()
 	Tooltip.hide()
 	KeyInput.cancel()
 	if instant then
+		self:_FinishAnimation()
 		self.Main.Visible = false
 	else
 		self:_AnimateMain(false)
 	end
-	if self.Visible and self.MinimizeMode == "Dock" and self.DockVisible then
-		self.Dock:Show(not instant)
-	end
-	self:_SaveUi({ minimized = true })
+	self.Dock:Show(not instant)
 	return self
 end
 
@@ -9895,14 +10200,14 @@ function Window:Restore()
 		return self
 	end
 	self.Minimized = false
+	self:_SaveUi({ minimized = false })
+	if not self.Visible then
+		return self
+	end
 	if self.Dock.Visible then
 		self.Dock:Hide(true)
 	end
-	if not self.Visible then
-		self.Visible = true
-	end
 	self:_AnimateMain(true)
-	self:_SaveUi({ minimized = false })
 	return self
 end
 
@@ -9919,13 +10224,26 @@ end
 function Window:SetDockVisible(b)
 	self.DockVisible = b ~= false
 	self:_SaveUi({ dockVisible = self.DockVisible })
+	if not self:_DockAvailable() and self.Minimized then
+		self:Restore()
+	end
 	self:_ApplyVisibility()
 	return self
 end
 
 function Window:SetMinimizeMode(mode)
 	self.MinimizeMode = mode == "Hide" and "Hide" or "Dock"
+	if not self:_DockAvailable() and self.Minimized then
+		self:Restore()
+	end
 	self:_ApplyVisibility()
+	return self
+end
+
+function Window:SetShadows(b)
+	b = b ~= false
+	Theme.setShadowEnabled(b)
+	self:_SaveUi({ shadows = b })
 	return self
 end
 
@@ -10173,6 +10491,8 @@ function ArawadUI:Destroy()
 		State.Windows[i] = nil
 	end
 	KeyInput.destroy()
+	State.UIHidden = false
+	State.KeyListening = 0
 	State.Toggles = {}
 	Util.cancelTweens()
 	Perf.stop()
