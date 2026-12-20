@@ -446,6 +446,14 @@ function ConfigTab.build(window, opts)
 		end,
 	})
 	ui:AddToggle({
+		Title = "Dock visible when minimized",
+		Description = "Shows the stats dock while the window is minimized.",
+		Default = window.DockVisible ~= false,
+		Callback = function(v)
+			window:SetDockVisible(v)
+		end,
+	})
+	ui:AddToggle({
 		Title = "Collapsed sidebar",
 		Description = "Icons only, 52 px wide.",
 		Default = window.Sidebar.Collapsed,
@@ -632,6 +640,482 @@ end
 return Dialog
 end
 
+__modules["Dock"] = function(...)
+local import = ...
+local Theme = import("Theme")
+local State = import("State")
+local Util = import("Util")
+local Maid = import("Maid")
+local Perf = import("Perf")
+local Tooltip = import("Tooltip")
+local Link = import("Link/Core")
+local Base = import("Elements/Base")
+
+local Dock = {}
+Dock.__index = Dock
+
+local HEIGHT = 34
+local LOGO_H = 14
+local VALUE_MIN_W = 30
+
+local STATUS_NAMED = { gray = true, grey = true, green = true, blue = true, purple = true, amber = true, red = true, cyan = true, pink = true }
+
+local function fpsColor(v)
+	if v == nil then
+		return "text_muted"
+	end
+	if v > 50 then
+		return "green_text"
+	end
+	if v >= 25 then
+		return "amber"
+	end
+	return "red"
+end
+
+local function pingColor(v)
+	if v == nil then
+		return "text_muted"
+	end
+	if v < 100 then
+		return "green_text"
+	end
+	if v <= 200 then
+		return "amber"
+	end
+	return "red"
+end
+
+local BUILTIN = {
+	FPS = {
+		Label = "FPS",
+		Getter = function()
+			return Perf.Fps
+		end,
+		Format = function(v)
+			return v and tostring(v) or "--"
+		end,
+		Color = fpsColor,
+	},
+	Ping = {
+		Label = "PING",
+		Getter = function()
+			return Perf.Ping
+		end,
+		Format = function(v)
+			return v and (tostring(v) .. " ms") or "--"
+		end,
+		Color = pingColor,
+	},
+	Memory = {
+		Label = "MEM",
+		Getter = function()
+			return Perf.Memory
+		end,
+		Format = function(v)
+			return v and (Util.fmt(v) .. " MB") or "--"
+		end,
+		Color = function()
+			return "text"
+		end,
+	},
+	Session = {
+		Label = "SESSION",
+		Getter = function()
+			return Perf.sessionText()
+		end,
+		Format = function(v)
+			return tostring(v)
+		end,
+		Color = function()
+			return "text"
+		end,
+	},
+}
+
+local DEFAULT_ORDER = { "FPS", "Ping", "Memory", "Session", "Status" }
+
+local function capitalize(s)
+	s = tostring(s or "")
+	return string.upper(string.sub(s, 1, 1)) .. string.sub(s, 2)
+end
+
+function Dock.new(window, opts)
+	local self = setmetatable({
+		Window = window,
+		Maid = Maid.new(),
+		Visible = false,
+		Order = {},
+		Custom = {},
+		Chips = {},
+	}, Dock)
+	window.Maid:Give(self)
+
+	local holder = Util.frame(State.Layers.Windows, {
+		Name = "Dock",
+		Size = UDim2.fromOffset(200, HEIGHT),
+		Visible = false,
+		ZIndex = 5,
+	})
+	self.Maid:Give(holder)
+	self.Holder = holder
+	local shadow = Util.new("Frame", {
+		Size = UDim2.new(1, 8, 1, 10),
+		Position = UDim2.fromOffset(-4, 1),
+		BackgroundTransparency = 0.72,
+		Theme = { BackgroundColor3 = "shadow" },
+		Parent = holder,
+	})
+	Util.corner(shadow, Theme.Sizes.radius_panel + 3)
+	self.Shadow = shadow
+	local panel = Util.new("CanvasGroup", {
+		Size = UDim2.fromOffset(0, HEIGHT),
+		AutomaticSize = Enum.AutomaticSize.X,
+		Theme = { BackgroundColor3 = "panel_bg" },
+		Parent = holder,
+	})
+	Util.corner(panel, Theme.Sizes.radius_panel)
+	Util.stroke(panel, "border")
+	Util.pad(panel, 0, 4, 0, 10)
+	Util.list(panel, "H", 10, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+	self.Panel = panel
+	self.Maid:Connect(panel:GetPropertyChangedSignal("AbsoluteSize"), function()
+		holder.Size = UDim2.fromOffset(panel.AbsoluteSize.X, HEIGHT)
+	end)
+
+	self.LogoHolder = Util.frame(panel, { Size = UDim2.fromOffset(0, LOGO_H), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = 1 })
+	self:_Divider(2)
+	self.StatsFrame = Util.frame(panel, { Size = UDim2.fromOffset(0, HEIGHT), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = 3 })
+	Util.list(self.StatsFrame, "H", 10, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+	local linkDot = Util.new("Frame", {
+		Size = UDim2.fromOffset(6, 6),
+		LayoutOrder = 4,
+		Theme = { BackgroundColor3 = "text_faint" },
+		Parent = panel,
+	})
+	Util.corner(linkDot, 3)
+	self.LinkDot = linkDot
+
+	local plus = Util.new("TextButton", {
+		Name = "Expand",
+		Text = "",
+		AutoButtonColor = false,
+		Size = UDim2.fromOffset(32, 32),
+		BackgroundTransparency = 1,
+		LayoutOrder = 5,
+		Parent = panel,
+	})
+	local plusFace = Util.new("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(28, 28),
+		BackgroundTransparency = 1,
+		Theme = { BackgroundColor3 = "item_hover" },
+		Parent = plus,
+	})
+	Util.corner(plusFace, Theme.Sizes.radius_control)
+	local plusGlyph = Util.glyph(plusFace, "plus", 12, "text_secondary")
+	plusGlyph.AnchorPoint = Vector2.new(0.5, 0.5)
+	plusGlyph.Position = UDim2.fromScale(0.5, 0.5)
+	self.Plus = plus
+	self.Maid:Connect(plus.MouseEnter, function()
+		Util.tween(plusFace, { BackgroundTransparency = 0 }, 0.12)
+	end)
+	self.Maid:Connect(plus.MouseLeave, function()
+		Util.tween(plusFace, { BackgroundTransparency = 1 }, 0.12)
+	end)
+	self.Maid:Connect(plus.Activated, function()
+		window:Restore()
+	end)
+	Tooltip.attach(plus, "Expand window", self.Maid)
+	Tooltip.attach(linkDot, function()
+		return "Arawad Link: " .. Link:GetState()
+	end, self.Maid)
+
+	self.Maid:Give(Link:OnState(function(state)
+		local token = state == "Linked" and "green" or (state == "Connecting" and "amber" or (state == "Error" and "red" or "text_faint"))
+		Theme.bind(linkDot, "BackgroundColor3", token)
+	end))
+	self.Maid:Give(Link:OnStatusChanged(function()
+		if self.Visible then
+			self:Refresh()
+		end
+	end))
+	self.Maid:Give(Perf.onChanged(function()
+		if self.Visible then
+			self:Refresh()
+		end
+	end))
+
+	local dragStart, posStart, moved = nil, nil, false
+	Util.drag(panel, self.Maid, {
+		onStart = function(input)
+			local at = Util.inputPos(input)
+			if Util.pointInside(plus, at) or Util.pointInside(self.StatsFrame, at) then
+				return
+			end
+			dragStart = at
+			moved = false
+			posStart = Util.toLocal(holder.AbsolutePosition)
+		end,
+		onMove = function(pos)
+			if not dragStart then
+				return
+			end
+			local d = pos - dragStart
+			if d.Magnitude > 3 then
+				moved = true
+			end
+			self:_Place(posStart.X + d.X, posStart.Y + d.Y)
+		end,
+		onEnd = function()
+			if dragStart and moved then
+				window:_SaveUi({ dockPos = { holder.Position.X.Offset, holder.Position.Y.Offset } })
+			end
+			dragStart = nil
+		end,
+	})
+
+	local saved = opts.SavedPosition
+	if type(saved) == "table" and tonumber(saved[1]) and tonumber(saved[2]) then
+		task.defer(function()
+			self:_Place(tonumber(saved[1]), tonumber(saved[2]))
+		end)
+	else
+		local pos = typeof(opts.DockPosition) == "UDim2" and opts.DockPosition or UDim2.new(0.5, 0, 0, 12)
+		holder.AnchorPoint = Vector2.new(pos.X.Scale == 0.5 and 0.5 or 0, 0)
+		holder.Position = pos
+	end
+	self:SetStats(opts.DockStats)
+	self:SetLogo(nil)
+	return self
+end
+
+function Dock:_Place(x, y)
+	local view = Util.viewport()
+	local size = self.Holder.AbsoluteSize
+	self.Holder.AnchorPoint = Vector2.zero
+	self.Holder.Position = UDim2.fromOffset(
+		math.floor(math.clamp(x, 0, math.max(0, view.X - size.X)) + 0.5),
+		math.floor(math.clamp(y, 0, math.max(0, view.Y - size.Y)) + 0.5)
+	)
+end
+
+function Dock:_Divider(order, parent)
+	local d = Util.new("Frame", {
+		Size = UDim2.fromOffset(1, 16),
+		LayoutOrder = order,
+		Theme = { BackgroundColor3 = "border" },
+		Parent = parent or self.Panel,
+	})
+	return d
+end
+
+function Dock:SetLogo(result)
+	for _, c in ipairs(self.LogoHolder:GetChildren()) do
+		c:Destroy()
+	end
+	if result and result.Image then
+		local w = LOGO_H * 5
+		if result.Width and result.Height and result.Height > 0 then
+			w = math.floor(LOGO_H * result.Width / result.Height + 0.5)
+		end
+		self.LogoHolder.AutomaticSize = Enum.AutomaticSize.None
+		self.LogoHolder.Size = UDim2.fromOffset(w, LOGO_H)
+		Util.new("ImageLabel", {
+			BackgroundTransparency = 1,
+			Size = UDim2.fromScale(1, 1),
+			ScaleType = Enum.ScaleType.Fit,
+			Image = result.Image,
+			Parent = self.LogoHolder,
+		})
+	else
+		self.LogoHolder.AutomaticSize = Enum.AutomaticSize.X
+		self.LogoHolder.Size = UDim2.fromOffset(0, LOGO_H)
+		local row = Util.frame(self.LogoHolder, { Size = UDim2.fromOffset(0, LOGO_H), AutomaticSize = Enum.AutomaticSize.X })
+		Util.list(row, "H", 2, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+		local text = tostring(self.Window.Options.LogoText or "ARAWAD")
+		for i = 1, #text do
+			Util.text(row, string.sub(text, i, i), "bold", "text_strong", { LayoutOrder = i, TextSize = 12 })
+		end
+	end
+end
+
+function Dock:_Definition(name)
+	if BUILTIN[name] then
+		return BUILTIN[name]
+	end
+	return self.Custom[name]
+end
+
+function Dock:_Build()
+	for _, c in ipairs(self.StatsFrame:GetChildren()) do
+		if c:IsA("GuiObject") then
+			c:Destroy()
+		end
+	end
+	self.Chips = {}
+	local order = 0
+	for _, name in ipairs(self.Order) do
+		local def = name == "Status" and true or self:_Definition(name)
+		if def then
+			if order > 0 then
+				order = order + 1
+				local div = self:_Divider(order, self.StatsFrame)
+				div.Name = "Divider"
+			end
+			order = order + 1
+			local chip = Util.frame(self.StatsFrame, { Size = UDim2.fromOffset(0, HEIGHT), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = order })
+			Util.list(chip, "H", 5, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+			local entry = { name = name, frame = chip }
+			if name == "Status" then
+				local dot = Util.new("Frame", { Size = UDim2.fromOffset(6, 6), LayoutOrder = 1, Theme = { BackgroundColor3 = "text_faint" }, Parent = chip })
+				Util.corner(dot, 3)
+				entry.dot = dot
+				entry.value = Util.text(chip, "", "semibold", "text", { LayoutOrder = 2, TextSize = 12 })
+			else
+				Util.text(chip, def.Label or string.upper(name), "label", "text_muted", { LayoutOrder = 1, TextSize = 10 })
+				entry.value = Util.text(chip, "--", "mono", "text", { LayoutOrder = 2, TextSize = 12 })
+				Util.new("UISizeConstraint", { MinSize = Vector2.new(VALUE_MIN_W, 0), Parent = entry.value })
+				entry.def = def
+			end
+			table.insert(self.Chips, entry)
+		end
+	end
+	self:Refresh()
+end
+
+function Dock:Refresh()
+	local status = Link:GetStatus()
+	local hasStatus = status.State ~= nil and tostring(status.State) ~= ""
+	local previous = nil
+	for _, entry in ipairs(self.Chips) do
+		if entry.name == "Status" then
+			entry.frame.Visible = hasStatus
+			if hasStatus then
+				entry.value.Text = capitalize(status.State)
+				local color = status.Color
+				if type(color) == "string" and STATUS_NAMED[string.lower(color)] then
+					color = string.lower(color) == "green" and "green_text" or (string.lower(color) == "grey" and "gray" or string.lower(color))
+				end
+				Base.paint(entry.dot, "BackgroundColor3", color, "text_faint")
+			end
+		else
+			local ok, v = pcall(entry.def.Getter)
+			if not ok then
+				v = nil
+			end
+			local text = "--"
+			if entry.def.Format then
+				local fok, t = pcall(entry.def.Format, v)
+				text = fok and tostring(t) or "--"
+			elseif v ~= nil then
+				text = tostring(v)
+			end
+			entry.value.Text = text
+			local token = "text"
+			if entry.def.Color then
+				local cok, c = pcall(entry.def.Color, v)
+				if cok and c ~= nil then
+					token = c
+				end
+			end
+			Base.paint(entry.value, "TextColor3", token, "text")
+		end
+		previous = entry
+	end
+	local dividers = {}
+	for _, c in ipairs(self.StatsFrame:GetChildren()) do
+		if c.Name == "Divider" then
+			table.insert(dividers, c)
+		end
+	end
+	table.sort(dividers, function(a, b)
+		return a.LayoutOrder < b.LayoutOrder
+	end)
+	for i, d in ipairs(dividers) do
+		local after = self.Chips[i + 1]
+		d.Visible = after ~= nil and after.frame.Visible
+	end
+	return previous
+end
+
+function Dock:SetStats(list)
+	local order = {}
+	local source = type(list) == "table" and list or DEFAULT_ORDER
+	for _, name in ipairs(source) do
+		name = tostring(name)
+		if name == "Status" or BUILTIN[name] or self.Custom[name] then
+			table.insert(order, name)
+		end
+	end
+	self.Order = order
+	self:_Build()
+	return self
+end
+
+function Dock:AddStat(def)
+	if type(def) ~= "table" or type(def.Name) ~= "string" or def.Name == "" then
+		return self
+	end
+	self.Custom[def.Name] = {
+		Label = string.upper(def.Label or def.Name),
+		Getter = type(def.Getter) == "function" and def.Getter or function()
+			return def.Getter
+		end,
+		Format = def.Format,
+		Color = def.Color,
+	}
+	local present = false
+	for _, n in ipairs(self.Order) do
+		if n == def.Name then
+			present = true
+		end
+	end
+	if not present then
+		table.insert(self.Order, def.Name)
+	end
+	self:_Build()
+	return self
+end
+
+function Dock:Show(animated)
+	self.Visible = true
+	self:Refresh()
+	self.Holder.Visible = true
+	if animated then
+		self.Panel.GroupTransparency = 1
+		self.Shadow.BackgroundTransparency = 1
+		Util.tween(self.Panel, { GroupTransparency = 0 }, 0.18)
+		Util.tween(self.Shadow, { BackgroundTransparency = 0.72 }, 0.18)
+	else
+		self.Panel.GroupTransparency = 0
+		self.Shadow.BackgroundTransparency = 0.72
+	end
+end
+
+function Dock:Hide(animated)
+	self.Visible = false
+	if not animated then
+		self.Holder.Visible = false
+		return
+	end
+	Util.tween(self.Panel, { GroupTransparency = 1 }, 0.18)
+	Util.tween(self.Shadow, { BackgroundTransparency = 1 }, 0.18)
+	task.delay(0.19, function()
+		if not self.Visible and self.Holder.Parent then
+			self.Holder.Visible = false
+		end
+	end)
+end
+
+function Dock:Destroy()
+	self.Maid:Cleanup()
+end
+
+return Dock
+end
+
 __modules["Elements/Base"] = function(...)
 local import = ...
 local Theme = import("Theme")
@@ -724,6 +1208,17 @@ function Base.create(section, opts, kind, layout)
 		Flag = opts.Flag,
 		Title = tostring(opts.Title or opts.Name or ""),
 	}, Element)
+	local M = section.Metrics or Theme.metrics("Compact")
+	self.Metrics = M
+	local showDesc = opts.ShowDescriptions
+	if showDesc == nil then
+		showDesc = section.ShowDescriptions
+	end
+	if M.name == "Comfortable" then
+		showDesc = showDesc ~= false
+	end
+	self.ShowDescriptions = showDesc == true
+	self._DescText = opts.Description ~= nil and tostring(opts.Description) or ""
 
 	local row = Util.new("CanvasGroup", {
 		Size = UDim2.new(1, 0, 0, 0),
@@ -744,10 +1239,10 @@ function Base.create(section, opts, kind, layout)
 	})
 	local indent = 0
 	if type(opts.Parent) == "table" and opts.Parent.Row then
-		indent = Theme.Sizes.indent
+		indent = M.indent
 		local guide = Util.frame(row, {
-			Size = UDim2.new(0, 1, 1, -16),
-			Position = UDim2.fromOffset(Theme.Sizes.row_pad_x + 6, 8),
+			Size = UDim2.new(0, 1, 1, -(M.row_pad_y * 2 + 4)),
+			Position = UDim2.fromOffset(M.row_pad_x + math.floor(M.indent / 2) - 3, M.row_pad_y + 2),
 			BackgroundTransparency = 0,
 			Theme = { BackgroundColor3 = "border" },
 		})
@@ -755,15 +1250,22 @@ function Base.create(section, opts, kind, layout)
 	end
 	local inner = Util.frame(row, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y })
 	self.Inner = inner
-	Util.pad(inner, Theme.Sizes.row_pad_y, Theme.Sizes.row_pad_x, Theme.Sizes.row_pad_y, Theme.Sizes.row_pad_x + indent)
+	Util.pad(inner, M.row_pad_y, M.row_pad_x, M.row_pad_y, M.row_pad_x + indent)
+	if M.row_min > 0 then
+		Util.new("UISizeConstraint", { MinSize = Vector2.new(0, M.row_min - M.row_pad_y * 2), Parent = inner })
+	end
 
 	local textBlock = Util.frame(inner, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1 })
-	Util.list(textBlock, "V", 3)
+	Util.list(textBlock, "V", M.name == "Compact" and 1 or 3)
 	self.TextBlock = textBlock
 	local titleLine = Util.frame(textBlock, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1 })
 	Util.list(titleLine, "H", 6, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
 	self.TitleLine = titleLine
-	self.TitleLabel = Util.text(titleLine, self.Title, "semibold", "text", { LayoutOrder = 1, TextWrapped = false })
+	self.TitleLabel = Util.text(titleLine, self.Title, M.title_style, "text", {
+		LayoutOrder = 1,
+		TextWrapped = false,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
 	self.TitleLabel.Visible = self.Title ~= ""
 	if opts.Tag then
 		local tagText = type(opts.Tag) == "table" and (opts.Tag.Text or opts.Tag[1]) or opts.Tag
@@ -777,26 +1279,43 @@ function Base.create(section, opts, kind, layout)
 		TextWrapped = true,
 		LayoutOrder = 2,
 	})
-	self.DescLabel.Visible = opts.Description ~= nil and tostring(opts.Description) ~= ""
+	self.DescLabel.Visible = self.ShowDescriptions and self._DescText ~= ""
 	textBlock.Visible = self.TitleLabel.Visible or self.DescLabel.Visible or opts.Tag ~= nil
 
 	if layout == "stack" then
 		Util.list(inner, "V", 10)
 		self.Body = Util.frame(inner, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2 })
 	else
-		Util.list(inner, "H", 12, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+		local gap = M.row_gap
+		Util.list(inner, "H", gap, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
 		self.Control = Util.frame(inner, { Size = UDim2.fromOffset(0, 0), AutomaticSize = Enum.AutomaticSize.XY, LayoutOrder = 2 })
+		Util.list(self.Control, "H", 6, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center)
 		local function fit()
 			local w = self.Control.AbsoluteSize.X
-			textBlock.Size = UDim2.new(1, -(w + 12), 0, 0)
+			textBlock.Size = UDim2.new(1, -(w + gap), 0, 0)
 		end
 		maid:Connect(self.Control:GetPropertyChangedSignal("AbsoluteSize"), fit)
 		task.defer(fit)
 	end
 
-	if opts.Tooltip then
-		Tooltip.attach(row, opts.Tooltip, maid)
-	end
+	Tooltip.attach(row, function()
+		local tip = opts.Tooltip
+		if type(tip) == "function" then
+			local ok, r = pcall(tip)
+			tip = ok and r or nil
+		end
+		local parts = {}
+		if tip ~= nil and tostring(tip) ~= "" then
+			table.insert(parts, tostring(tip))
+		end
+		if not self.ShowDescriptions and self._DescText ~= "" then
+			table.insert(parts, self._DescText)
+		end
+		if #parts == 0 then
+			return nil
+		end
+		return table.concat(parts, "\n")
+	end, maid)
 	if self.Flag then
 		State.Flags[self.Flag] = self.Value
 		State.FlagObjects[self.Flag] = self
@@ -812,7 +1331,7 @@ function Base.create(section, opts, kind, layout)
 		end)
 	end
 	local window = section.Tab and section.Tab.Window
-	if window and window._IndexElement then
+	if window and window._IndexElement and not section.Hidden then
 		window:_IndexElement(self)
 	end
 	return self
@@ -920,8 +1439,9 @@ end
 
 function Element:SetDescription(text)
 	text = tostring(text or "")
+	self._DescText = text
 	self.DescLabel.Text = text
-	self.DescLabel.Visible = text ~= ""
+	self.DescLabel.Visible = self.ShowDescriptions and text ~= ""
 	self.TextBlock.Visible = self.TitleLabel.Visible or self.DescLabel.Visible
 	return self
 end
@@ -977,7 +1497,7 @@ local function new(section, opts)
 		self.TitleLabel.Visible = false
 		self.TextBlock.Visible = self.DescLabel.Visible
 	end
-	local btn = Util.button(self.Control, { Text = label, Style = opts.Style or "Default", Icon = opts.Icon }, self.Maid)
+	local btn = Util.button(self.Control, { Text = label, Style = opts.Style or "Default", Icon = opts.Icon, Height = self.Metrics.control_h, Padding = self.Metrics.button_pad }, self.Maid)
 	self.Button = btn
 	if self.Flag then
 		import("State").FlagObjects[self.Flag] = nil
@@ -1026,15 +1546,15 @@ local function new(section, opts)
 	local swatchButton = Util.new("TextButton", {
 		Text = "",
 		AutoButtonColor = false,
-		Size = UDim2.fromOffset(40, 22),
+		Size = UDim2.fromOffset(self.Metrics.swatch_w, self.Metrics.swatch_h),
 		Theme = { BackgroundColor3 = "button_bg" },
 		Parent = self.Control,
 	})
 	Util.corner(swatchButton, Theme.Sizes.radius_pill)
 	Util.stroke(swatchButton, "button_border")
 	local swatch = Util.new("Frame", {
-		Size = UDim2.new(1, -6, 1, -6),
-		Position = UDim2.fromOffset(3, 3),
+		Size = UDim2.new(1, -4, 1, -4),
+		Position = UDim2.fromOffset(2, 2),
 		BackgroundColor3 = Color3.new(1, 1, 1),
 		Parent = swatchButton,
 	})
@@ -1509,9 +2029,7 @@ local Util = import("Util")
 local Popup = import("Popup")
 local Base = import("Elements/Base")
 
-local ITEM_H = 30
 local VISIBLE_ROWS = 6
-local MAX_H = VISIBLE_ROWS * (ITEM_H + 2) + 8
 local SEARCH_AFTER = 8
 
 local function new(section, opts)
@@ -1519,26 +2037,29 @@ local function new(section, opts)
 	local multi = opts.Multi == true or opts.Multiple == true
 	local options = {}
 	local self = Base.create(section, opts, "Dropdown", "inline")
-	local width = tonumber(opts.Width) or 180
+	local M = self.Metrics
+	local width = math.max(tonumber(opts.Width) or M.control_w, M.control_min_w)
+	local ITEM_H = M.item_h
+	local MAX_H = VISIBLE_ROWS * (ITEM_H + 2) + 8
 
 	local button = Util.new("TextButton", {
 		Text = "",
 		AutoButtonColor = false,
-		Size = UDim2.fromOffset(width, 30),
+		Size = UDim2.fromOffset(width, M.control_h),
 		Theme = { BackgroundColor3 = "button_bg" },
 		Parent = self.Control,
 	})
 	Util.corner(button, Theme.Sizes.radius_control)
 	local stroke = Util.stroke(button, "button_border")
-	local label = Util.text(button, "", "body", "text", {
-		Size = UDim2.new(1, -40, 1, 0),
-		Position = UDim2.fromOffset(12, 0),
+	local label = Util.text(button, "", M.name == "Compact" and "row_compact" or "body", "text", {
+		Size = UDim2.new(1, -32, 1, 0),
+		Position = UDim2.fromOffset(M.name == "Compact" and 8 or 12, 0),
 		AutomaticSize = Enum.AutomaticSize.None,
 		TextTruncate = Enum.TextTruncate.AtEnd,
 	})
 	local chevron = Util.glyph(button, "chevron_down", 10, "text_secondary", nil, true)
 	chevron.AnchorPoint = Vector2.new(1, 0.5)
-	chevron.Position = UDim2.new(1, -12, 0.5, 0)
+	chevron.Position = UDim2.new(1, M.name == "Compact" and -8 or -12, 0.5, 0)
 	chevron.Rotation = -90
 	local hovering, open = false, false
 	local function paintField()
@@ -1807,10 +2328,11 @@ local function new(section, opts)
 	local masked = opts.Masked == true
 	local suffix = opts.Suffix and tostring(opts.Suffix) or ""
 	local self = Base.create(section, opts, "Input", "inline")
-	local width = tonumber(opts.Width) or 180
+	local M = self.Metrics
+	local width = math.max(tonumber(opts.Width) or M.control_w, M.control_min_w)
 
 	local box = Util.new("Frame", {
-		Size = UDim2.fromOffset(width, 30),
+		Size = UDim2.fromOffset(width, M.control_h),
 		Theme = { BackgroundColor3 = "button_bg" },
 		Parent = self.Control,
 	})
@@ -1834,7 +2356,7 @@ local function new(section, opts)
 		PlaceholderText = tostring(opts.Placeholder or ""),
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextTruncate = Enum.TextTruncate.AtEnd,
-		TextStyle = numeric and "mono" or "body",
+		TextStyle = numeric and (M.name == "Compact" and "mono_small" or "mono") or (M.name == "Compact" and "row_compact" or "body"),
 		Theme = { TextColor3 = "text", PlaceholderColor3 = "text_faint" },
 		Parent = box,
 	})
@@ -1976,7 +2498,7 @@ local function new(section, opts)
 	local button = Util.new("TextButton", {
 		Text = "",
 		AutoButtonColor = false,
-		Size = UDim2.fromOffset(0, 30),
+		Size = UDim2.fromOffset(0, self.Metrics.control_h),
 		AutomaticSize = Enum.AutomaticSize.X,
 		Theme = { BackgroundColor3 = "button_bg" },
 		Parent = self.Control,
@@ -1984,7 +2506,7 @@ local function new(section, opts)
 	Util.corner(button, Theme.Sizes.radius_control)
 	local stroke = Util.stroke(button, "button_border")
 	Util.pad(button, 0, 10, 0, 10)
-	Util.new("UISizeConstraint", { MinSize = Vector2.new(72, 30), Parent = button })
+	Util.new("UISizeConstraint", { MinSize = Vector2.new(self.Metrics.control_h < 26 and 56 or 72, self.Metrics.control_h), Parent = button })
 	local label = Util.text(button, "None", "mono_small", "text", {
 		Size = UDim2.new(0, 0, 1, 0),
 		AutomaticSize = Enum.AutomaticSize.X,
@@ -2108,9 +2630,10 @@ local Theme = import("Theme")
 local Util = import("Util")
 local Base = import("Elements/Base")
 
-local function build(parent, options, maid, onPick)
+local function build(parent, options, maid, onPick, height)
+	height = height or 30
 	local bar = Util.new("Frame", {
-		Size = UDim2.fromOffset(0, 30),
+		Size = UDim2.fromOffset(0, height),
 		AutomaticSize = Enum.AutomaticSize.X,
 		Theme = { BackgroundColor3 = "button_bg" },
 		Parent = parent,
@@ -2124,7 +2647,7 @@ local function build(parent, options, maid, onPick)
 		local b = Util.new("TextButton", {
 			Text = "",
 			AutoButtonColor = false,
-			Size = UDim2.fromOffset(0, 24),
+			Size = UDim2.fromOffset(0, height - 6),
 			AutomaticSize = Enum.AutomaticSize.X,
 			BackgroundTransparency = 1,
 			Theme = { BackgroundColor3 = "item_hover" },
@@ -2132,8 +2655,8 @@ local function build(parent, options, maid, onPick)
 			Parent = bar,
 		})
 		Util.corner(b, Theme.Sizes.radius_pill)
-		Util.pad(b, 0, 10, 0, 10)
-		local label = Util.text(b, tostring(name), "body", "text_secondary", {
+		Util.pad(b, 0, height < 26 and 8 or 10, 0, height < 26 and 8 or 10)
+		local label = Util.text(b, tostring(name), height < 26 and "row_compact" or "body", "text_secondary", {
 			Size = UDim2.new(0, 0, 1, 0),
 			AutomaticSize = Enum.AutomaticSize.X,
 		})
@@ -2163,7 +2686,7 @@ local function new(section, opts)
 		if self:Enabled() and name ~= self.Value then
 			self:Set(name)
 		end
-	end)
+	end, self.Metrics.control_h)
 	function self:Normalize(v)
 		if type(v) == "number" then
 			return options[v] or options[1]
@@ -2195,8 +2718,6 @@ local Theme = import("Theme")
 local Util = import("Util")
 local Base = import("Elements/Base")
 
-local TRACK_W = 140
-
 local function new(section, opts)
 	opts = opts or {}
 	local self = Base.create(section, opts, "Slider", "inline")
@@ -2208,12 +2729,16 @@ local function new(section, opts)
 	local step = tonumber(opts.Step) or 1
 	local suffix = opts.Suffix and tostring(opts.Suffix) or ""
 
-	local holder = Util.frame(self.Control, { Size = UDim2.fromOffset(TRACK_W + 76, 26) })
+	local M = self.Metrics
+	local TRACK_W = tonumber(opts.Width) or M.slider_track
+	local H = M.control_h
+	local BOX_W = M.slider_box
+	local holder = Util.frame(self.Control, { Size = UDim2.fromOffset(TRACK_W + 8 + BOX_W, H) })
 	local hit = Util.new("TextButton", {
 		Text = "",
 		AutoButtonColor = false,
 		BackgroundTransparency = 1,
-		Size = UDim2.fromOffset(TRACK_W, 26),
+		Size = UDim2.fromOffset(TRACK_W, H),
 		Parent = holder,
 	})
 	local track = Util.new("Frame", {
@@ -2227,17 +2752,17 @@ local function new(section, opts)
 	local fill = Util.new("Frame", { Size = UDim2.fromScale(0, 1), Theme = { BackgroundColor3 = "toggle_on" }, Parent = track })
 	Util.corner(fill, 2)
 	local knob = Util.new("Frame", {
-		Size = UDim2.fromOffset(12, 12),
+		Size = UDim2.fromOffset(M.knob, M.knob),
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0, 0.5),
 		Theme = { BackgroundColor3 = "text_strong" },
 		Parent = track,
 	})
-	Util.corner(knob, 6)
+	Util.corner(knob, math.floor(M.knob / 2))
 
 	local box = Util.new("Frame", {
-		Size = UDim2.fromOffset(64, 26),
-		Position = UDim2.fromOffset(TRACK_W + 12, 0),
+		Size = UDim2.fromOffset(BOX_W, H),
+		Position = UDim2.fromOffset(TRACK_W + 8, 0),
 		Theme = { BackgroundColor3 = "button_bg" },
 		Parent = holder,
 	})
@@ -2258,7 +2783,7 @@ local function new(section, opts)
 	local function display(v)
 		local s = tostring(v)
 		if suffix ~= "" then
-			s = s .. " " .. suffix
+			s = s .. (M.name == "Compact" and "" or " ") .. suffix
 		end
 		return s
 	end
@@ -2709,10 +3234,12 @@ local KeyInput = import("KeyInput")
 local KeybindPopup = import("KeybindPopup")
 local State = import("State")
 
-local TRACK_W, TRACK_H, KNOB = 34, 18, 14
-local DOTS, CHIP_H, CHIP_MIN, CHIP_MAX = 24, 22, 32, 64
+local CHIP_MIN, CHIP_MAX = 30, 64
 
-local function build(parent, maid, onToken, onKnobToken)
+local function build(parent, maid, onToken, onKnobToken, dims)
+	local TRACK_W = dims and dims.toggle_w or 34
+	local TRACK_H = dims and dims.toggle_h or 18
+	local KNOB = dims and dims.knob or 14
 	local button = Util.new("TextButton", {
 		Text = "",
 		AutoButtonColor = false,
@@ -2801,11 +3328,13 @@ local function attachKeybind(self, opts)
 	if opts.KeybindMenu == false then
 		return
 	end
+	local chipH = self.Metrics.chip_h
+	local dotsSize = self.Metrics.dots
 	local chip = Util.new("TextButton", {
 		Name = "KeyChip",
 		Text = "",
 		AutoButtonColor = false,
-		Size = UDim2.fromOffset(CHIP_MIN, CHIP_H),
+		Size = UDim2.fromOffset(CHIP_MIN, chipH),
 		Visible = false,
 		LayoutOrder = 2,
 		Theme = { BackgroundColor3 = "button_bg" },
@@ -2823,7 +3352,7 @@ local function attachKeybind(self, opts)
 		Name = "KeybindMenu",
 		Text = "",
 		AutoButtonColor = false,
-		Size = UDim2.fromOffset(DOTS, DOTS),
+		Size = UDim2.fromOffset(dotsSize, dotsSize),
 		BackgroundTransparency = 1,
 		LayoutOrder = 3,
 		Theme = { BackgroundColor3 = "button_hover" },
@@ -2873,7 +3402,7 @@ local function attachKeybind(self, opts)
 		local text = KeyInput.text(self.BoundKey)
 		chip.Visible = self.BoundKey ~= nil
 		chipLabel.Text = text
-		chip.Size = UDim2.fromOffset(math.clamp(12 + #text * 7, CHIP_MIN, CHIP_MAX), CHIP_H)
+		chip.Size = UDim2.fromOffset(math.clamp(12 + #text * 7, CHIP_MIN, CHIP_MAX), chipH)
 		chip.LayoutOrder = 2
 	end
 	self:_RenderKeybind()
@@ -2884,8 +3413,8 @@ local function new(section, opts)
 	local self = Base.create(section, opts, "Toggle", "inline")
 	self.Value = opts.Default == true
 	self.Default = self.Value
-	Util.list(self.Control, "H", 6, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center)
-	local button, render = build(self.Control, self.Maid)
+	local M = self.Metrics
+	local button, render = build(self.Control, self.Maid, nil, nil, M)
 	button.LayoutOrder = 1
 	function self:Normalize(v)
 		return v == true
@@ -3605,7 +4134,9 @@ end
 function KeybindPopup.Open(owner, anchor)
 	Popup.close()
 	local handle
-	handle = Popup.open(anchor, WIDTH, HEIGHT, function(panel, maid, h)
+	local extra = owner._Settings and #owner._Settings.Elements > 0 and owner._Settings.Frame or nil
+	local startH = HEIGHT + (extra and (#owner._Settings.Elements * 28 + 12) or 0)
+	handle = Popup.open(anchor, WIDTH, startH, function(panel, maid, h)
 		h.keybindOwner = owner
 		Util.text(panel, "Keybind Settings", "bold", "text_strong", {
 			Position = UDim2.fromOffset(PAD, 10),
@@ -3671,6 +4202,26 @@ function KeybindPopup.Open(owner, anchor)
 			renderMode(owner.KeyMode)
 		end
 		h.refresh = refresh
+		if extra then
+			Util.new("Frame", {
+				Size = UDim2.new(1, 0, 0, 1),
+				Position = UDim2.fromOffset(0, HEIGHT - 4),
+				Theme = { BackgroundColor3 = "border" },
+				Parent = panel,
+			})
+			local holder = Util.frame(panel, { Position = UDim2.fromOffset(0, HEIGHT), Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y })
+			extra.Parent = holder
+			local function fit()
+				if extra.Parent == holder and extra.AbsoluteSize.Y > 0 then
+					h.Resize(HEIGHT + extra.AbsoluteSize.Y + 8)
+				end
+			end
+			maid:Connect(extra:GetPropertyChangedSignal("AbsoluteSize"), fit)
+			task.defer(fit)
+			maid:Give(function()
+				extra.Parent = nil
+			end)
+		end
 
 		maid:Connect(field.Activated, function()
 			if KeyInput.Swallowing then
@@ -3747,6 +4298,7 @@ local Link = {
 local StateChanged = Util.signal()
 local Activity = Util.signal()
 local ConfigChanged = Util.signal()
+local StatusChanged = Util.signal()
 
 local S = {
 	state = "Disconnected",
@@ -4476,6 +5028,14 @@ function Link:GetTransport()
 	return S.transport
 end
 
+function Link:GetStatus()
+	return { State = S.status.state, Text = S.status.text, Color = S.status.color, Progress = S.status.progress }
+end
+
+function Link:OnStatusChanged(fn)
+	return StatusChanged:Connect(fn)
+end
+
 function Link:GetStats()
 	return {
 		State = S.state,
@@ -4554,6 +5114,7 @@ function Link:SetStatus(opts)
 	end
 	S.needStatus = true
 	S.fileDirty = true
+	StatusChanged:Fire(Link:GetStatus())
 	return self
 end
 
@@ -5785,58 +6346,129 @@ end
 __modules["Perf"] = function(...)
 local import = ...
 local Env = import("Env")
+local Util = import("Util")
 
-local Perf = { Fps = 0, Frames = 0, Started = false, Connection = nil, Window = 0 }
+local Perf = {
+	Fps = nil,
+	Ping = nil,
+	Memory = nil,
+	Frames = 0,
+	Started = false,
+	SessionStart = nil,
+	Connection = nil,
+	Thread = nil,
+	Samples = 0,
+	Changed = Util.signal(),
+}
+
+local function readPing()
+	local ok, v = pcall(function()
+		return Env.Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
+	end)
+	if ok and type(v) == "number" and v == v and v >= 0 then
+		return math.floor(v + 0.5)
+	end
+	return nil
+end
+
+local function readMemory()
+	local ok, v = pcall(function()
+		return Env.Stats:GetTotalMemoryUsageMb()
+	end)
+	if ok and type(v) == "number" and v == v and v >= 0 then
+		return math.floor(v + 0.5)
+	end
+	return nil
+end
+
+local function sample(elapsed)
+	if elapsed > 0 then
+		Perf.Fps = math.floor(Perf.Frames / elapsed + 0.5)
+	end
+	Perf.Frames = 0
+	Perf.Ping = readPing()
+	Perf.Memory = readMemory()
+	Perf.Samples = Perf.Samples + 1
+	Perf.Changed:Fire(Perf)
+end
 
 function Perf.start()
-	if Perf.Started or not Env.RunService then
+	if Perf.Started then
 		return
 	end
 	Perf.Started = true
-	Perf.Window = os.clock()
-	Perf.Connection = Env.RunService.RenderStepped:Connect(function()
-		Perf.Frames = Perf.Frames + 1
-		local now = os.clock()
-		local span = now - Perf.Window
-		if span >= 1 then
-			Perf.Fps = Perf.Frames / span
-			Perf.Frames = 0
-			Perf.Window = now
+	Perf.SessionStart = Perf.SessionStart or os.clock()
+	Perf.Frames = 0
+	if Env.RunService then
+		local ok, conn = pcall(function()
+			return Env.RunService.RenderStepped:Connect(function()
+				Perf.Frames = Perf.Frames + 1
+			end)
+		end)
+		if ok then
+			Perf.Connection = conn
+		end
+	end
+	Perf.Ping = readPing()
+	Perf.Memory = readMemory()
+	Perf.Thread = task.spawn(function()
+		local last = os.clock()
+		while Perf.Started do
+			task.wait(1)
+			if not Perf.Started then
+				break
+			end
+			local now = os.clock()
+			sample(now - last)
+			last = now
 		end
 	end)
 end
 
 function Perf.stop()
+	Perf.Started = false
 	if Perf.Connection then
 		Perf.Connection:Disconnect()
 		Perf.Connection = nil
 	end
-	Perf.Started = false
+	if Perf.Thread then
+		pcall(task.cancel, Perf.Thread)
+		Perf.Thread = nil
+	end
+	Perf.SessionStart = nil
+	Perf.Fps, Perf.Ping, Perf.Memory = nil, nil, nil
+	Perf.Changed:Destroy()
+	Perf.Changed = Util.signal()
 end
 
 function Perf.fps()
 	Perf.start()
-	return math.floor(Perf.Fps + 0.5)
+	return Perf.Fps
 end
 
 function Perf.ping()
-	local ok, v = pcall(function()
-		return Env.Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
-	end)
-	if ok and type(v) == "number" and v == v then
-		return math.floor(v + 0.5)
-	end
-	return 0
+	Perf.start()
+	return Perf.Ping
 end
 
 function Perf.memory()
-	local ok, v = pcall(function()
-		return Env.Stats:GetTotalMemoryUsageMb()
-	end)
-	if ok and type(v) == "number" and v == v then
-		return math.floor(v + 0.5)
-	end
-	return 0
+	Perf.start()
+	return Perf.Memory
+end
+
+function Perf.session()
+	Perf.start()
+	return os.clock() - (Perf.SessionStart or os.clock())
+end
+
+function Perf.sessionText()
+	local secs = math.max(0, math.floor(Perf.session()))
+	return string.format("%d:%02d:%02d", math.floor(secs / 3600), math.floor(secs / 60) % 60, secs % 60)
+end
+
+function Perf.onChanged(fn)
+	Perf.start()
+	return Perf.Changed:Connect(fn)
 end
 
 return Perf
@@ -6114,6 +6746,7 @@ local ColorPicker = import("Elements/ColorPicker")
 local Text = import("Elements/Text")
 local Display = import("Elements/Display")
 local Tbl = import("Elements/Table")
+local Base = import("Elements/Base")
 
 local Section = {}
 Section.__index = Section
@@ -6146,12 +6779,29 @@ for name, ctor in pairs(Section.Constructors) do
 		end
 		table.insert(self.Elements, obj)
 		self:Relayout()
+		if self.Tab and self.Tab._NoteGrowth then
+			self.Tab:_NoteGrowth(self)
+		end
 		return obj
 	end
 end
 
+local function spacedLabel(parent, text, order)
+	local row = Util.frame(parent, { Size = UDim2.fromOffset(0, 14), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = order })
+	Util.list(row, "H", 1, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+	local upper = string.upper(text)
+	local i = 0
+	for _, code in utf8.codes(upper) do
+		i = i + 1
+		local ch = utf8.char(code)
+		Util.text(row, ch == " " and "  " or ch, "header_compact", "text_muted", { LayoutOrder = i })
+	end
+	return row
+end
+
 function Section.new(tab, opts)
 	opts = opts or {}
+	local density = opts.Density or tab.Density or "Compact"
 	local self = setmetatable({
 		Tab = tab,
 		Options = opts,
@@ -6160,18 +6810,33 @@ function Section.new(tab, opts)
 		Order = 0,
 		Collapsed = false,
 		Title = tostring(opts.Title or ""),
+		Metrics = Theme.metrics(density),
+		ShowDescriptions = tab.ShowDescriptions,
+		Column = tonumber(opts.Column),
+		Span = opts.Span == "Full" and "Full" or nil,
 	}, Section)
-	local frame = Util.frame(tab.Scroll, {
+	local M = self.Metrics
+	local compact = M.name == "Compact"
+	local frame = Util.frame(nil, {
 		Size = UDim2.new(1, 0, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
-		LayoutOrder = tab:NextOrder(),
 	})
 	self.Maid:Give(frame)
 	self.Frame = frame
-	Util.list(frame, "V", 10)
+	Util.list(frame, "V", M.section_gap)
 
-	local hasHeader = self.Title ~= "" or opts.Description ~= nil
-	if hasHeader then
+	local hasHeader = self.Title ~= "" or (not compact and opts.Description ~= nil)
+	if hasHeader and compact then
+		local header = Util.frame(frame, { Size = UDim2.new(1, 0, 0, M.header_h), LayoutOrder = 1 })
+		local label = spacedLabel(header, self.Title, 1)
+		label.Position = UDim2.fromOffset(2, 2)
+		self.TitleLabel = label
+		if opts.Description and tostring(opts.Description) ~= "" then
+			local Tooltip = import("Tooltip")
+			Tooltip.attach(label, tostring(opts.Description), self.Maid)
+		end
+		self.Header = header
+	elseif hasHeader then
 		local header = Util.frame(frame, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1 })
 		Util.list(header, "H", 10, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
 		local tile = Util.new("Frame", {
@@ -6199,31 +6864,37 @@ function Section.new(tab, opts)
 			LayoutOrder = 2,
 		})
 		self.DescLabel.Visible = opts.Description ~= nil and tostring(opts.Description) ~= ""
-		if opts.Collapsible then
-			local btn = Util.new("TextButton", {
-				Text = "",
-				AutoButtonColor = false,
-				Size = UDim2.fromOffset(24, 24),
-				BackgroundTransparency = 1,
-				Theme = { BackgroundColor3 = "row_hover" },
-				LayoutOrder = 3,
-				Parent = header,
-			})
-			Util.corner(btn, Theme.Sizes.radius_pill)
-			local chev = Util.glyph(btn, "chevron_down", 10, "text_muted", nil, true)
-			chev.AnchorPoint = Vector2.new(0.5, 0.5)
-			chev.Position = UDim2.fromScale(0.5, 0.5)
-			self.Chevron = chev
-			self.Maid:Connect(btn.Activated, function()
-				self:SetCollapsed(not self.Collapsed)
-			end)
-			self.Maid:Connect(btn.MouseEnter, function()
-				btn.BackgroundTransparency = 0
-			end)
-			self.Maid:Connect(btn.MouseLeave, function()
-				btn.BackgroundTransparency = 1
-			end)
+		self.Header = header
+	end
+	if hasHeader and opts.Collapsible then
+		local size = compact and 18 or 24
+		local btn = Util.new("TextButton", {
+			Text = "",
+			AutoButtonColor = false,
+			Size = UDim2.fromOffset(size, size),
+			BackgroundTransparency = 1,
+			Theme = { BackgroundColor3 = "row_hover" },
+			LayoutOrder = 3,
+			Parent = self.Header,
+		})
+		if compact then
+			btn.AnchorPoint = Vector2.new(1, 0)
+			btn.Position = UDim2.new(1, 0, 0, 0)
 		end
+		Util.corner(btn, Theme.Sizes.radius_pill)
+		local chev = Util.glyph(btn, "chevron_down", compact and 8 or 10, "text_muted", nil, true)
+		chev.AnchorPoint = Vector2.new(0.5, 0.5)
+		chev.Position = UDim2.fromScale(0.5, 0.5)
+		self.Chevron = chev
+		self.Maid:Connect(btn.Activated, function()
+			self:SetCollapsed(not self.Collapsed)
+		end)
+		self.Maid:Connect(btn.MouseEnter, function()
+			btn.BackgroundTransparency = 0
+		end)
+		self.Maid:Connect(btn.MouseLeave, function()
+			btn.BackgroundTransparency = 1
+		end)
 	end
 
 	local panel = Util.new("Frame", {
@@ -6238,11 +6909,145 @@ function Section.new(tab, opts)
 	Util.list(panel, "V", 0)
 	self.Panel = panel
 	self.Container = panel
+	if tab.PlaceSection then
+		tab:PlaceSection(self)
+	end
 	if opts.Collapsed then
 		self:SetCollapsed(true)
 	end
 	return self
 end
+
+function Section:EstimateHeight()
+	local measured = self.Frame.AbsoluteSize.Y
+	if measured > 0 and self.Frame.Parent and #self.Elements > 0 then
+		local rows = 0
+		for _, e in ipairs(self.Elements) do
+			if e.Row and e.Row.AbsoluteSize.Y > 0 then
+				rows = rows + 1
+			end
+		end
+		if rows == #self.Elements then
+			return measured
+		end
+	end
+	local M = self.Metrics
+	local h = self.Header and (M.header_h + M.section_gap) or 0
+	for _, e in ipairs(self.Elements) do
+		if e.Visible ~= false then
+			local kind = e.Kind
+			if kind == "Table" or kind == "LogBox" then
+				h = h + 200
+			elseif kind == "StatStrip" or kind == "Paragraph" or kind == "Card" then
+				h = h + 70
+			else
+				h = h + math.max(M.row_min, 40)
+			end
+		end
+	end
+	return h
+end
+
+local SettingsSection = {}
+
+function SettingsSection.new(element)
+	local content = Util.new("Frame", {
+		Name = "Settings",
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+	})
+	Util.list(content, "V", 0)
+	local section = setmetatable({
+		Tab = nil,
+		Hidden = true,
+		Options = {},
+		Elements = {},
+		Maid = Maid.new(),
+		Order = 0,
+		Collapsed = false,
+		Title = "",
+		Metrics = Theme.metrics("Compact"),
+		ShowDescriptions = false,
+		Frame = content,
+		Panel = content,
+		Container = content,
+	}, Section)
+	section.Maid:Give(content)
+	return section
+end
+
+Base.Element.AddSettings = function(self, builder)
+	if type(builder) ~= "function" then
+		return self
+	end
+	if not self._Settings then
+		local section = SettingsSection.new(self)
+		self.Maid:Give(section)
+		self._Settings = section
+	end
+	Util.safe("AddSettings", builder, self._Settings)
+	self._Settings.Panel.Visible = true
+	if self.Kind == "Toggle" and self.Dots then
+		return self
+	end
+	if self._SettingsButton or not self.Control then
+		return self
+	end
+	local size = self.Metrics.dots
+	local dots = Util.new("TextButton", {
+		Name = "Settings",
+		Text = "",
+		AutoButtonColor = false,
+		Size = UDim2.fromOffset(size, size),
+		BackgroundTransparency = 1,
+		LayoutOrder = 99,
+		Theme = { BackgroundColor3 = "button_hover" },
+		Parent = self.Control,
+	})
+	Util.corner(dots, Theme.Sizes.radius_pill)
+	local icon = Util.glyph(dots, "dots", 14, "text_muted")
+	icon.AnchorPoint = Vector2.new(0.5, 0.5)
+	icon.Position = UDim2.fromScale(0.5, 0.5)
+	self._SettingsButton = dots
+	self.Maid:Connect(dots.MouseEnter, function()
+		Util.tween(dots, { BackgroundTransparency = 0 }, 0.12)
+	end)
+	self.Maid:Connect(dots.MouseLeave, function()
+		Util.tween(dots, { BackgroundTransparency = 1 }, 0.12)
+	end)
+	self.Maid:Connect(dots.Activated, function()
+		if not self:Enabled() then
+			return
+		end
+		local Popup = import("Popup")
+		if Popup.Current and Popup.Current.anchor == dots then
+			Popup.close()
+			return
+		end
+		local content = self._Settings.Frame
+		local estimate = math.max(40, #self._Settings.Elements * 28 + 12)
+		Popup.open(dots, 240, estimate, function(panel, maid, handle)
+			Util.pad(panel, 6, 0, 6, 0)
+			content.Parent = panel
+			maid:Connect(content:GetPropertyChangedSignal("AbsoluteSize"), function()
+				handle.Resize(content.AbsoluteSize.Y + 12)
+			end)
+			task.defer(function()
+				if content.Parent == panel and content.AbsoluteSize.Y > 0 then
+					handle.Resize(content.AbsoluteSize.Y + 12)
+				end
+			end)
+		end, function()
+			if content.Parent then
+				content.Parent = nil
+			end
+		end)
+	end)
+	return self
+end
+
+Section.SettingsSection = SettingsSection
 
 function Section:NextOrder()
 	self.Order = self.Order + 1
@@ -6302,10 +7107,17 @@ function Section:SetDescription(text)
 end
 
 function Section:Destroy()
+	if self.Destroyed then
+		return
+	end
+	self.Destroyed = true
 	for _, e in ipairs(self.Elements) do
 		e:Destroy()
 	end
 	self.Elements = {}
+	if self.Tab and self.Tab.ForgetSection then
+		self.Tab:ForgetSection(self)
+	end
 	self.Maid:Cleanup()
 end
 
@@ -6325,11 +7137,6 @@ Sidebar.__index = Sidebar
 
 local COLLAPSED_W = 52
 
-local function fmtTime(secs)
-	secs = math.max(0, math.floor(secs))
-	return string.format("%d:%02d:%02d", math.floor(secs / 3600), math.floor(secs / 60) % 60, secs % 60)
-end
-
 function Sidebar.new(window, parent, opts)
 	local self = setmetatable({
 		Window = window,
@@ -6339,7 +7146,6 @@ function Sidebar.new(window, parent, opts)
 		Collapsed = false,
 		Width = tonumber(opts.SidebarWidth) or 190,
 		FooterStats = {},
-		Started = os.clock(),
 		FooterMax = { FPS = 240, Ping = 300, Memory = 4096 },
 	}, Sidebar)
 	if type(opts.FooterMax) == "table" then
@@ -6878,29 +7684,27 @@ function Sidebar:_BuildFooter()
 	local function update()
 		for _, r in ipairs(rows) do
 			local ok, v = pcall(r.get)
-			v = ok and tonumber(v) or 0
+			v = ok and tonumber(v) or nil
 			local max = self.FooterMax[r.key] or 100
-			local a = math.clamp(v / math.max(max, 1), 0, 1)
+			local a = v and math.clamp(v / math.max(max, 1), 0, 1) or 0
 			r.row.fill.Size = UDim2.fromScale(a, 1)
 			local token = a > 0.92 and "red" or (a > 0.8 and "amber" or "text_secondary")
 			Theme.bind(r.row.fill, "BackgroundColor3", token)
 			Theme.bind(r.row.value, "TextColor3", token)
-			r.row.value.Text = Util.fmt(v) .. r.unit
+			r.row.value.Text = v and (Util.fmt(v) .. r.unit) or "--"
 		end
-		elapsed.Text = fmtTime(os.clock() - self.Started)
+		elapsed.Text = Perf.sessionText()
 		for _, s in ipairs(self.FooterStats) do
 			local ok, v = pcall(s.getter)
 			s.value.Text = ok and tostring(v == nil and "-" or v) or "error"
 		end
 	end
-	self.Maid:Give(task.spawn(function()
-		while true do
-			if self.Footer.Visible then
-				update()
-			end
-			task.wait(1)
+	self.Maid:Give(Perf.onChanged(function()
+		if self.Footer.Visible and self.Frame.Parent then
+			update()
 		end
 	end))
+	task.defer(update)
 end
 
 function Sidebar:AddFooterStat(name, getter)
@@ -6961,6 +7765,13 @@ local Theme = import("Theme")
 local Util = import("Util")
 local Maid = import("Maid")
 local Section = import("Section")
+local State = import("State")
+local Popup = import("Popup")
+
+local GAP = 12
+local PAD = 12
+local AUTO_COLUMN_W = 300
+local SINGLE_BELOW = 600
 
 local Tab = {}
 Tab.__index = Tab
@@ -6977,7 +7788,15 @@ function Tab.new(window, opts)
 		Sections = {},
 		Maid = Maid.new(),
 		Order = 0,
+		Bands = {},
+		ColumnsOption = opts.Columns or "auto",
+		ColumnCount = 0,
+		Density = (opts.Density == "Comfortable" or opts.Density == "Compact") and opts.Density or window.Density or "Compact",
+		ShowDescriptions = opts.ShowDescriptions,
 	}, Tab)
+	if self.ShowDescriptions == nil then
+		self.ShowDescriptions = window.ShowDescriptions
+	end
 
 	local page = Util.frame(window.Content, { Size = UDim2.fromScale(1, 1), Visible = false, Name = "Page" })
 	self.Maid:Give(page)
@@ -7021,12 +7840,18 @@ function Tab.new(window, opts)
 		AutomaticCanvasSize = Enum.AutomaticSize.Y,
 		ScrollBarThickness = 3,
 		ScrollingDirection = Enum.ScrollingDirection.Y,
+		VerticalScrollBarInset = Enum.ScrollBarInset.ScrollBar,
 		Theme = { ScrollBarImageColor3 = "text_faint" },
 		Parent = page,
 	})
-	Util.pad(scroll, 16, 16, 16, 16)
-	Util.list(scroll, "V", 18)
+	Util.pad(scroll, PAD, PAD, PAD, PAD)
+	Util.list(scroll, "V", GAP)
 	self.Scroll = scroll
+	self.ColumnCount = self:_WantedColumns()
+	self._ReflowToken = 0
+	self.Maid:Connect(scroll:GetPropertyChangedSignal("AbsoluteSize"), function()
+		self:_ScheduleReflow()
+	end)
 
 	if opts.Chip then
 		self:SetChip(opts.Chip)
@@ -7038,6 +7863,214 @@ end
 function Tab:NextOrder()
 	self.Order = self.Order + 1
 	return self.Order
+end
+
+function Tab:_PageWidth()
+	local w = self.Scroll.AbsoluteWindowSize.X
+	if w <= 0 then
+		w = self.Scroll.AbsoluteSize.X
+	end
+	return math.max(0, w - PAD * 2)
+end
+
+function Tab:_WantedColumns()
+	local width = self:_PageWidth()
+	if width <= 0 then
+		local main = self.Window.Main
+		local mainW = main and main.Size.X.Offset or 860
+		if main and main.Size.X.Scale > 0 then
+			mainW = Util.viewport().X - 16
+		end
+		local side = self.Window.Sidebar and self.Window.Sidebar.Frame and self.Window.Sidebar.Frame.Size.X.Offset or 190
+		width = math.max(0, mainW - side - PAD * 2)
+	end
+	if width < SINGLE_BELOW then
+		return 1
+	end
+	local opt = self.ColumnsOption
+	if type(opt) == "number" then
+		return math.clamp(math.floor(opt), 1, 3)
+	end
+	return math.clamp(math.floor(width / AUTO_COLUMN_W), 1, 3)
+end
+
+function Tab:_ColumnWidth(n)
+	local width = self:_PageWidth()
+	if width <= 0 then
+		return nil
+	end
+	return math.max(1, math.floor((width - GAP * (n - 1)) / n))
+end
+
+function Tab:_NewBand(kind)
+	local band = { kind = kind, sections = {}, columns = {} }
+	band.frame = Util.frame(self.Scroll, {
+		Name = kind == "full" and "FullBand" or "ColumnBand",
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		LayoutOrder = self:NextOrder(),
+	})
+	if kind == "columns" then
+		Util.list(band.frame, "H", GAP, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Top)
+		self:_BuildColumns(band, self.ColumnCount)
+	else
+		Util.list(band.frame, "V", GAP)
+	end
+	table.insert(self.Bands, band)
+	return band
+end
+
+function Tab:_BuildColumns(band, n)
+	for _, c in ipairs(band.columns) do
+		c.frame.Parent = nil
+	end
+	local old = band.columns
+	band.columns = {}
+	local w = self:_ColumnWidth(n)
+	for i = 1, n do
+		local frame = Util.frame(band.frame, {
+			Name = "Column" .. i,
+			Size = w and UDim2.fromOffset(w, 0) or UDim2.new(1 / n, -math.floor(GAP * (n - 1) / n), 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			LayoutOrder = i,
+		})
+		Util.list(frame, "V", GAP)
+		band.columns[i] = { frame = frame, load = 0 }
+	end
+	for _, c in ipairs(old) do
+		c.frame:Destroy()
+	end
+end
+
+function Tab:_Assign(band, section)
+	local n = #band.columns
+	local target
+	if section.Column then
+		target = band.columns[math.clamp(math.floor(section.Column), 1, n)]
+	else
+		target = band.columns[1]
+		for _, c in ipairs(band.columns) do
+			if c.load < target.load then
+				target = c
+			end
+		end
+	end
+	section.Frame.LayoutOrder = section._Order
+	section.Frame.Parent = target.frame
+	target.load = target.load + section:EstimateHeight() + GAP
+	section._ColumnLoad = target
+end
+
+function Tab:PlaceSection(section)
+	section._Order = self:NextOrder()
+	if section.Span == "Full" then
+		local band = self:_NewBand("full")
+		table.insert(band.sections, section)
+		section.Frame.LayoutOrder = section._Order
+		section.Frame.Parent = band.frame
+		self._CurrentBand = nil
+		section._Band = band
+		return
+	end
+	local band = self._CurrentBand
+	if not band then
+		band = self:_NewBand("columns")
+		self._CurrentBand = band
+	end
+	table.insert(band.sections, section)
+	section._Band = band
+	self:_Assign(band, section)
+end
+
+function Tab:_NoteGrowth(section)
+	local slot = section._ColumnLoad
+	if slot then
+		slot.load = slot.load + math.max(section.Metrics.row_min, 40)
+	end
+end
+
+function Tab:ForgetSection(section)
+	local band = section._Band
+	if band then
+		for i, s in ipairs(band.sections) do
+			if s == section then
+				table.remove(band.sections, i)
+				break
+			end
+		end
+	end
+	for i, s in ipairs(self.Sections) do
+		if s == section then
+			table.remove(self.Sections, i)
+			break
+		end
+	end
+end
+
+function Tab:_Busy()
+	return Popup.Current ~= nil or (State.Interacting or 0) > 0
+end
+
+function Tab:_ScheduleReflow()
+	self._ReflowToken = self._ReflowToken + 1
+	local token = self._ReflowToken
+	self.Maid:Give(task.delay(0.1, function()
+		if token == self._ReflowToken and not self.Destroyed then
+			self:Reflow()
+		end
+	end))
+end
+
+function Tab:Reflow(force)
+	if self.Destroyed then
+		return
+	end
+	if self:_Busy() and not force then
+		self.Maid:Give(task.delay(0.25, function()
+			if not self.Destroyed then
+				self:Reflow()
+			end
+		end))
+		return
+	end
+	local n = self:_WantedColumns()
+	if n ~= self.ColumnCount or force then
+		self.ColumnCount = n
+		for _, band in ipairs(self.Bands) do
+			if band.kind == "columns" then
+				local sections = band.sections
+				for _, sec in ipairs(sections) do
+					sec.Frame.Parent = nil
+				end
+				self:_BuildColumns(band, n)
+				for _, sec in ipairs(sections) do
+					self:_Assign(band, sec)
+				end
+			end
+		end
+	end
+	local w = self:_ColumnWidth(self.ColumnCount)
+	if w then
+		for _, band in ipairs(self.Bands) do
+			for _, c in ipairs(band.columns) do
+				c.frame.Size = UDim2.fromOffset(w, 0)
+			end
+		end
+	end
+end
+
+function Tab:SetColumns(n)
+	if n == "auto" or n == nil then
+		self.ColumnsOption = "auto"
+	else
+		self.ColumnsOption = math.clamp(math.floor(tonumber(n) or 1), 1, 3)
+	end
+	self:Reflow(true)
+	return self
+end
+
+function Tab:GetColumns()
+	return self.ColumnCount
 end
 
 function Tab:AddSection(opts)
@@ -7054,7 +8087,7 @@ end
 
 function Tab:_DefaultSection()
 	local last = self.Sections[#self.Sections]
-	if last and last._Default and last.Frame.LayoutOrder == self.Order then
+	if last and last._Default and last._Order == self.Order then
 		return last
 	end
 	local s = self:AddSection({})
@@ -7073,10 +8106,12 @@ function Tab:AddDivider()
 	local d = Util.frame(self.Scroll, { Size = UDim2.new(1, 0, 0, 1), LayoutOrder = self:NextOrder() })
 	d.BackgroundTransparency = 0
 	Theme.bind(d, "BackgroundColor3", "border")
+	self._CurrentBand = nil
 	return d
 end
 
 function Tab:AddSpacer(px)
+	self._CurrentBand = nil
 	return Util.frame(self.Scroll, { Size = UDim2.new(1, 0, 0, tonumber(px) or 8), LayoutOrder = self:NextOrder() })
 end
 
@@ -7136,7 +8171,8 @@ function Tab:Destroy()
 		return
 	end
 	self.Destroyed = true
-	for _, s in ipairs(self.Sections) do
+	local list = table.clone(self.Sections)
+	for _, s in ipairs(list) do
 		s:Destroy()
 	end
 	self.Sections = {}
@@ -7213,6 +8249,63 @@ Theme.Sizes = {
 	indent = 24,
 	tween = 0.15,
 }
+
+Theme.Density = {
+	Compact = {
+		name = "Compact",
+		row_pad_y = 3,
+		row_pad_x = 10,
+		row_min = 28,
+		row_gap = 8,
+		indent = 16,
+		control_h = 22,
+		control_w = 130,
+		control_min_w = 110,
+		toggle_w = 30,
+		toggle_h = 16,
+		knob = 12,
+		slider_track = 96,
+		slider_box = 40,
+		swatch_w = 22,
+		swatch_h = 16,
+		button_pad = 10,
+		chip_h = 18,
+		dots = 22,
+		item_h = 26,
+		title_style = "row_compact",
+		header_h = 18,
+		section_gap = 6,
+	},
+	Comfortable = {
+		name = "Comfortable",
+		row_pad_y = 12,
+		row_pad_x = 16,
+		row_min = 0,
+		row_gap = 12,
+		indent = 24,
+		control_h = 30,
+		control_w = 180,
+		control_min_w = 140,
+		toggle_w = 34,
+		toggle_h = 18,
+		knob = 14,
+		slider_track = 140,
+		slider_box = 64,
+		swatch_w = 40,
+		swatch_h = 22,
+		button_pad = 12,
+		chip_h = 22,
+		dots = 24,
+		item_h = 30,
+		title_style = "semibold",
+		header_h = 40,
+		section_gap = 10,
+	},
+}
+
+function Theme.metrics(name)
+	return Theme.Density[name] or Theme.Density.Compact
+end
 
 Theme.FontFamily = "rbxasset://fonts/families/BuilderSans.json"
 Theme.Tokens = {}
@@ -7293,6 +8386,8 @@ local styles = {
 	mono_small = { size = 11, mono = true },
 	mono_tiny = { size = 11, mono = true },
 	big = { size = 18, weight = "Bold" },
+	row_compact = { size = 12, weight = "Medium" },
+	header_compact = { size = 10, weight = "Bold" },
 }
 
 function Theme.font(style)
@@ -7744,12 +8839,19 @@ end
 function Util.drag(target, maid, handlers)
 	local active = nil
 	local startPos = nil
+	maid:Give(function()
+		if active then
+			active = nil
+			State.Interacting = math.max(0, (State.Interacting or 1) - 1)
+		end
+	end)
 	maid:Connect(target.InputBegan, function(input)
 		if active or not Util.isPress(input) then
 			return
 		end
 		active = input
 		startPos = Util.inputPos(input)
+		State.Interacting = (State.Interacting or 0) + 1
 		if handlers.onStart then
 			Util.safe("Drag", handlers.onStart, input)
 		end
@@ -7774,6 +8876,7 @@ function Util.drag(target, maid, handlers)
 		if input == active or input.UserInputType == active.UserInputType then
 			local pos = Util.inputPos(input)
 			active = nil
+			State.Interacting = math.max(0, (State.Interacting or 1) - 1)
 			if handlers.onEnd then
 				Util.safe("Drag", handlers.onEnd, pos, pos - startPos)
 			end
@@ -8022,13 +9125,14 @@ function Util.button(parent, opts, maid)
 	local stroke = Util.stroke(btn, style.border)
 	local restStroke = opts.Style == "Danger" and 0.6 or 0
 	stroke.Transparency = restStroke
-	Util.pad(btn, 0, 12, 0, 12)
+	local padX = opts.Padding or 12
+	Util.pad(btn, 0, padX, 0, padX)
 	Util.list(btn, "H", 6, Enum.HorizontalAlignment.Center, Enum.VerticalAlignment.Center)
 	Util.new("UISizeConstraint", { MinSize = Vector2.new(height + 8, height), Parent = btn })
 	if opts.Icon then
 		Util.icon(btn, opts.Icon, 13, style.text, opts.IconFallback)
 	end
-	local label = Util.text(btn, opts.Text or "", "semibold", style.text, {
+	local label = Util.text(btn, opts.Text or "", height < 26 and "row_compact" or "semibold", style.text, {
 		Size = UDim2.new(0, 0, 1, 0),
 		AutomaticSize = Enum.AutomaticSize.X,
 	})
@@ -8143,6 +9247,8 @@ local Tab = import("Tab")
 local Search = import("Search")
 local Link = import("Link/Core")
 local KeyInput = import("KeyInput")
+local Dock = import("Dock")
+local Perf = import("Perf")
 
 local Window = {}
 Window.__index = Window
@@ -8192,15 +9298,18 @@ function Window.new(library, opts)
 		Minimized = false,
 		Maximized = false,
 		SearchEnabled = opts.Search == true,
+		MinimizeMode = opts.MinimizeMode == "Hide" and "Hide" or "Dock",
+		Density = opts.Density == "Comfortable" and "Comfortable" or "Compact",
+		ShowDescriptions = opts.ShowDescriptions == true,
 	}, Window)
 	Config.Folder = tostring(opts.ConfigFolder or "ArawadHub")
 	local ui = Config.readUi()
 	self.ToggleKey = keyFrom(ui.toggleKey, nil) or keyFrom(opts.ToggleKey, Enum.KeyCode.RightShift)
 
 	local vp = Util.viewport()
-	local minSize = toVector(opts.MinSize, Vector2.new(620, 420))
+	local minSize = toVector(opts.MinSize, Vector2.new(640, 420))
 	minSize = Vector2.new(math.min(minSize.X, vp.X - 20), math.min(minSize.Y, vp.Y - 20))
-	local size = toVector(opts.Size, Vector2.new(780, 520))
+	local size = toVector(opts.Size, Vector2.new(860, 560))
 	size = Vector2.new(math.clamp(size.X, minSize.X, math.max(minSize.X, vp.X - 20)), math.clamp(size.Y, minSize.Y, math.max(minSize.Y, vp.Y - 20)))
 	self.MinSize = minSize
 
@@ -8401,52 +9510,24 @@ function Window.new(library, opts)
 		})
 	end
 
-	local mini = Util.new("TextButton", {
-		Text = "",
-		AutoButtonColor = false,
-		Visible = false,
-		Size = UDim2.fromOffset(44, 44),
-		Position = UDim2.fromOffset(24, 120),
-		Theme = { BackgroundColor3 = "panel_bg" },
-		Parent = State.Layers.Windows,
-	})
-	Util.corner(mini, Theme.Sizes.radius_panel)
-	Util.stroke(mini, "border")
-	self.Maid:Give(mini)
-	self.MiniButton = mini
-	self.MiniContent = Util.frame(mini, { Size = UDim2.fromScale(1, 1) })
-	local miniStart, miniPos, moved = nil, nil, false
-	Util.drag(mini, self.Maid, {
-		onStart = function(input)
-			miniStart = Util.inputPos(input)
-			miniPos = Util.toLocal(mini.AbsolutePosition)
-			moved = false
-		end,
-		onMove = function(pos)
-			if not miniStart then
-				return
-			end
-			local d = pos - miniStart
-			if d.Magnitude > 4 then
-				moved = true
-			end
-			local view = Util.viewport()
-			mini.Position = UDim2.fromOffset(math.floor(math.clamp(miniPos.X + d.X, 0, view.X - 44)), math.floor(math.clamp(miniPos.Y + d.Y, 0, view.Y - 44)))
-		end,
-		onEnd = function()
-			miniStart = nil
-			if not moved then
-				self:Restore()
-			end
-		end,
-	})
+	self.DockVisible = ui.dockVisible ~= false
+	if opts.DockVisible == false then
+		self.DockVisible = false
+	end
+	self.Dock = Dock.new(self, { DockStats = opts.DockStats, DockPosition = opts.DockPosition, SavedPosition = ui.dockPos })
 
 	self.Maid:Connect(Env.UserInputService.InputBegan, function(input, processed)
 		if processed or Env.UserInputService:GetFocusedTextBox() or KeyInput.isCapturing() then
 			return
 		end
 		if input.KeyCode == self.ToggleKey then
-			self:SetVisible(not self.Visible)
+			if not self.Visible then
+				self:SetVisible(true)
+			elseif self.Minimized then
+				self:Restore()
+			else
+				self:Minimize()
+			end
 		elseif input.KeyCode == Enum.KeyCode.K and self.SearchEnabled then
 			local uis = Env.UserInputService
 			if uis:IsKeyDown(Enum.KeyCode.LeftControl) or uis:IsKeyDown(Enum.KeyCode.RightControl) then
@@ -8456,7 +9537,10 @@ function Window.new(library, opts)
 	end)
 
 	self:_SetTextLogo()
-	self:_RenderMini()
+	Perf.start()
+	if ui.minimized == true then
+		self:Minimize(true)
+	end
 	if ui.sidebarCollapsed then
 		self.Sidebar:SetCollapsed(true)
 	end
@@ -8518,7 +9602,9 @@ function Window:_SetImageLogo(result)
 		Parent = self.LogoHolder,
 	})
 	self.LogoResult = result
-	self:_RenderMini()
+	if self.Dock then
+		self.Dock:SetLogo(result)
+	end
 end
 
 function Window:SetLogo(source)
@@ -8548,38 +9634,6 @@ function Window:SetLogo(source)
 		end
 	end))
 	return self
-end
-
-function Window:_RenderMini()
-	for _, c in ipairs(self.MiniContent:GetChildren()) do
-		c:Destroy()
-	end
-	local entry = Icons:Get(self.Options.Icon)
-	if entry then
-		local img = Util.new("ImageLabel", {
-			BackgroundTransparency = 1,
-			Size = UDim2.new(1, -14, 1, -14),
-			Position = UDim2.fromOffset(7, 7),
-			ScaleType = Enum.ScaleType.Fit,
-			Parent = self.MiniContent,
-		})
-		Icons:Apply(img, entry)
-	elseif self.LogoResult then
-		Util.new("ImageLabel", {
-			BackgroundTransparency = 1,
-			Size = UDim2.new(1, -10, 1, -10),
-			Position = UDim2.fromOffset(5, 5),
-			ScaleType = Enum.ScaleType.Fit,
-			Image = self.LogoResult.Image,
-			Parent = self.MiniContent,
-		})
-	else
-		Util.text(self.MiniContent, string.sub(tostring(self.Options.LogoText or "ARAWAD"), 1, 1), "big", "text_strong", {
-			Size = UDim2.fromScale(1, 1),
-			AutomaticSize = Enum.AutomaticSize.None,
-			TextXAlignment = Enum.TextXAlignment.Center,
-		})
-	end
 end
 
 function Window:_OnSidebarWidth(w)
@@ -8654,6 +9708,13 @@ function Window:SelectTab(target)
 	end
 	self.Selected = tab
 	tab.Page.Visible = true
+	if tab.Reflow then
+		task.defer(function()
+			if not tab.Destroyed then
+				tab:Reflow()
+			end
+		end)
+	end
 	tab.Page.Position = UDim2.fromOffset(0, 8)
 	Util.tween(tab.Page, { Position = UDim2.fromOffset(0, 0) })
 	self.Sidebar:Refresh()
@@ -8722,32 +9783,150 @@ function Window:SetToggleKey(key)
 	return self
 end
 
+function Window:_ApplyVisibility()
+	local showDock = self.Visible and self.Minimized and self.MinimizeMode == "Dock" and self.DockVisible
+	if showDock and not self.Dock.Visible then
+		self.Dock:Show(false)
+	elseif not showDock and self.Dock.Visible then
+		self.Dock:Hide(false)
+	end
+	if not self._Animating then
+		self.Main.Visible = self.Visible and not self.Minimized
+	end
+end
+
 function Window:SetVisible(b)
 	self.Visible = b ~= false
-	self.Main.Visible = self.Visible and not self.Minimized
-	self.MiniButton.Visible = self.Visible and self.Minimized
 	if not self.Visible then
 		Popup.close()
 		Tooltip.hide()
+		KeyInput.cancel()
 	end
+	self:_ApplyVisibility()
 	return self
+end
+
+function Window:Hide()
+	return self:SetVisible(false)
+end
+
+function Window:Show()
+	return self:SetVisible(true)
 end
 
 function Window:Toggle()
 	return self:SetVisible(not self.Visible)
 end
 
-function Window:Minimize()
+function Window:IsMinimized()
+	return self.Minimized
+end
+
+function Window:_FinishAnimation()
+	local anim = self._Anim
+	if not anim then
+		return
+	end
+	self._Anim = nil
+	self._Animating = false
+	if self.Main.Parent == anim.group then
+		self.Main.Parent = State.Layers.Windows
+	end
+	anim.group:Destroy()
+	if self.Scale then
+		self.Scale.Scale = 1
+	end
+	self.Main.Visible = self.Visible and not self.Minimized
+end
+
+function Window:_AnimateMain(show)
+	self:_FinishAnimation()
+	if not self.Visible or not State.Layers.Windows then
+		self.Main.Visible = self.Visible and show
+		return
+	end
+	if not self.Scale then
+		self.Scale = Util.new("UIScale", { Scale = 1, Parent = self.Main })
+	end
+	local group = Util.new("CanvasGroup", {
+		Name = "WindowFade",
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 1),
+		GroupTransparency = show and 1 or 0,
+		Parent = State.Layers.Windows,
+	})
+	local anim = { group = group }
+	self._Anim = anim
+	self._Animating = true
+	self.Main.Visible = true
+	self.Main.Parent = group
+	self.Scale.Scale = show and 0.94 or 1
+	Util.tween(group, { GroupTransparency = show and 0 or 1 }, 0.18)
+	Util.tween(self.Scale, { Scale = show and 1 or 0.94 }, 0.18)
+	task.delay(0.19, function()
+		if self._Anim == anim then
+			self:_FinishAnimation()
+		end
+	end)
+end
+
+function Window:Minimize(instant)
+	if self.Minimized or self.Destroyed then
+		return self
+	end
 	self.Minimized = true
 	Popup.close()
-	local p = Util.toLocal(self.Main.AbsolutePosition)
-	self.MiniButton.Position = UDim2.fromOffset(math.floor(math.max(0, p.X)), math.floor(math.max(0, p.Y)))
-	return self:SetVisible(true)
+	Tooltip.hide()
+	KeyInput.cancel()
+	if instant then
+		self.Main.Visible = false
+	else
+		self:_AnimateMain(false)
+	end
+	if self.Visible and self.MinimizeMode == "Dock" and self.DockVisible then
+		self.Dock:Show(not instant)
+	end
+	self:_SaveUi({ minimized = true })
+	return self
 end
 
 function Window:Restore()
+	if not self.Minimized or self.Destroyed then
+		return self
+	end
 	self.Minimized = false
-	return self:SetVisible(true)
+	if self.Dock.Visible then
+		self.Dock:Hide(true)
+	end
+	if not self.Visible then
+		self.Visible = true
+	end
+	self:_AnimateMain(true)
+	self:_SaveUi({ minimized = false })
+	return self
+end
+
+function Window:SetDockStats(list)
+	self.Dock:SetStats(list)
+	return self
+end
+
+function Window:AddDockStat(def)
+	self.Dock:AddStat(def)
+	return self
+end
+
+function Window:SetDockVisible(b)
+	self.DockVisible = b ~= false
+	self:_SaveUi({ dockVisible = self.DockVisible })
+	self:_ApplyVisibility()
+	return self
+end
+
+function Window:SetMinimizeMode(mode)
+	self.MinimizeMode = mode == "Hide" and "Hide" or "Dock"
+	self:_ApplyVisibility()
+	return self
 end
 
 function Window:ToggleMaximize()
@@ -8809,10 +9988,25 @@ function Window:Destroy()
 		return
 	end
 	self.Destroyed = true
+	self:_FinishAnimation()
 	for i = #self.Tabs, 1, -1 do
 		self.Tabs[i]:Destroy()
 	end
 	self.Maid:Cleanup()
+	for i = #State.Windows, 1, -1 do
+		if State.Windows[i] == self then
+			table.remove(State.Windows, i)
+		end
+	end
+	local others = false
+	for _, w in ipairs(State.Windows) do
+		if w ~= self and not w.Destroyed then
+			others = true
+		end
+	end
+	if not others then
+		Perf.stop()
+	end
 end
 
 return Window
