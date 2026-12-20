@@ -85,6 +85,7 @@ local Env = import("Env")
 local State = import("State")
 local Util = import("Util")
 local Theme = import("Theme")
+local KeyInput = import("KeyInput")
 
 local Config = { Folder = "ArawadHub" }
 
@@ -124,7 +125,40 @@ function Config.serialize()
 			data[flag] = value
 		end
 	end
-	return { flags = data, theme = Theme.overrides(), version = 1 }
+	return { flags = data, keybinds = Config.snapshotKeybinds(), theme = Theme.overrides(), version = 1 }
+end
+
+function Config.snapshotKeybinds()
+	local out = {}
+	for flag, obj in pairs(State.FlagObjects) do
+		if type(obj.GetKeybind) == "function" then
+			local ok, key, mode = pcall(obj.GetKeybind, obj)
+			if ok then
+				out[flag] = { Key = KeyInput.toString(key), Mode = mode or "Toggle" }
+			end
+		end
+	end
+	return out
+end
+
+function Config.restoreKeybinds(data)
+	if type(data) ~= "table" then
+		return
+	end
+	for flag, entry in pairs(data) do
+		local obj = State.FlagObjects[flag]
+		if obj and type(obj.SetKeybind) == "function" and type(entry) == "table" then
+			local key = KeyInput.fromString(entry.Key)
+			local mode = (entry.Mode == "Hold" or entry.Mode == "Toggle") and entry.Mode or nil
+			if key == nil and obj.BoundKey ~= nil then
+				Util.safe("Config keybind " .. tostring(flag), obj.SetKeybind, obj, nil, mode)
+			elseif key ~= nil then
+				Util.safe("Config keybind " .. tostring(flag), obj.SetKeybind, obj, key, mode)
+			elseif mode then
+				Util.safe("Config keybind " .. tostring(flag), obj.SetKeybind, obj, nil, mode)
+			end
+		end
+	end
 end
 
 function Config.apply(data)
@@ -135,6 +169,15 @@ function Config.apply(data)
 	if type(data.theme) == "table" then
 		Theme.reset()
 		Theme.set(data.theme)
+	end
+	if type(data.keybinds) == "table" then
+		for flag in pairs(data.keybinds) do
+			local obj = State.FlagObjects[flag]
+			if obj and type(obj.SetKeybind) == "function" then
+				Util.safe("Config keybind", obj.SetKeybind, obj, nil, nil, true)
+			end
+		end
+		Config.restoreKeybinds(data.keybinds)
 	end
 	for flag, value in pairs(flags) do
 		local obj = State.FlagObjects[flag]
@@ -1890,6 +1933,7 @@ local Theme = import("Theme")
 local Util = import("Util")
 local Env = import("Env")
 local Base = import("Elements/Base")
+local KeyInput = import("KeyInput")
 
 local MODES = { Toggle = true, Hold = true, Always = true }
 
@@ -2022,7 +2066,7 @@ local function new(section, opts)
 			end
 			return
 		end
-		if processed or not self:Enabled() or self.Value == "None" then
+		if processed or not self:Enabled() or self.Value == "None" or KeyInput.isCapturing() then
 			return
 		end
 		if Env.UserInputService:GetFocusedTextBox() then
@@ -2661,8 +2705,12 @@ local import = ...
 local Theme = import("Theme")
 local Util = import("Util")
 local Base = import("Elements/Base")
+local KeyInput = import("KeyInput")
+local KeybindPopup = import("KeybindPopup")
+local State = import("State")
 
 local TRACK_W, TRACK_H, KNOB = 34, 18, 14
+local DOTS, CHIP_H, CHIP_MIN, CHIP_MAX = 24, 22, 32, 64
 
 local function build(parent, maid, onToken, onKnobToken)
 	local button = Util.new("TextButton", {
@@ -2699,11 +2747,146 @@ local function build(parent, maid, onToken, onKnobToken)
 	return button, render
 end
 
+local function notifyWarning(text)
+	local lib = State.Library
+	if lib and lib.Notify then
+		lib:Notify({ Title = "Keybind", Text = text, Type = "warning" })
+	end
+end
+
+local function attachKeybind(self, opts)
+	if opts.Keybind ~= nil and not KeyInput.fromString(opts.Keybind) then
+		warn("[ArawadUI] Toggle '" .. tostring(opts.Title) .. "': unsupported Keybind ignored")
+	end
+	local initial = KeyInput.fromString(opts.Keybind)
+	if initial and KeyInput.isReserved(initial) then
+		initial = nil
+	end
+	self.BoundKey = initial
+	self.KeyMode = opts.KeyMode == "Hold" and "Hold" or "Toggle"
+	self.DefaultKey, self.DefaultMode = self.BoundKey, self.KeyMode
+	self.Capturing = false
+	State.Toggles = State.Toggles or {}
+	State.Toggles[self] = true
+	self.Maid:Give(function()
+		State.Toggles[self] = nil
+	end)
+	self._bind = {
+		key = function()
+			if not self:Enabled() or self.Capturing then
+				return nil
+			end
+			return self.BoundKey
+		end,
+		pressed = function()
+			if self.KeyMode == "Hold" then
+				self:Set(true)
+			else
+				self:Set(not self.Value)
+			end
+		end,
+		released = function()
+			if self.KeyMode == "Hold" then
+				self:Set(false)
+			end
+		end,
+	}
+	self.Maid:Give(KeyInput.bind(self._bind))
+	self.Maid:Give(function()
+		if KeybindPopup.IsOpenFor(self) then
+			KeybindPopup.Close()
+		end
+	end)
+
+	if opts.KeybindMenu == false then
+		return
+	end
+	local chip = Util.new("TextButton", {
+		Name = "KeyChip",
+		Text = "",
+		AutoButtonColor = false,
+		Size = UDim2.fromOffset(CHIP_MIN, CHIP_H),
+		Visible = false,
+		LayoutOrder = 2,
+		Theme = { BackgroundColor3 = "button_bg" },
+		Parent = self.Control,
+	})
+	Util.corner(chip, Theme.Sizes.radius_pill)
+	local chipStroke = Util.stroke(chip, "button_border")
+	local chipLabel = Util.text(chip, "", "mono_tiny", "text_secondary", {
+		Size = UDim2.fromScale(1, 1),
+		AutomaticSize = Enum.AutomaticSize.None,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	local dots = Util.new("TextButton", {
+		Name = "KeybindMenu",
+		Text = "",
+		AutoButtonColor = false,
+		Size = UDim2.fromOffset(DOTS, DOTS),
+		BackgroundTransparency = 1,
+		LayoutOrder = 3,
+		Theme = { BackgroundColor3 = "button_hover" },
+		Parent = self.Control,
+	})
+	Util.corner(dots, Theme.Sizes.radius_pill)
+	local icon = Util.glyph(dots, "dots", 14, "text_muted")
+	icon.AnchorPoint = Vector2.new(0.5, 0.5)
+	icon.Position = UDim2.fromScale(0.5, 0.5)
+	self.Dots, self.Chip = dots, chip
+
+	local function paintDots(active)
+		Util.tween(dots, { BackgroundTransparency = active and 0 or 1 }, 0.12)
+		for _, d in ipairs(icon:GetChildren()) do
+			if d:IsA("Frame") then
+				Theme.bind(d, "BackgroundColor3", active and "text_strong" or "text_muted")
+			end
+		end
+	end
+	self.Maid:Connect(dots.MouseEnter, function()
+		paintDots(true)
+	end)
+	self.Maid:Connect(dots.MouseLeave, function()
+		if not self._MenuOpen then
+			paintDots(false)
+		end
+	end)
+	self.Maid:Connect(chip.MouseEnter, function()
+		Util.tint(chipStroke, "Color", "button_border_hover")
+	end)
+	self.Maid:Connect(chip.MouseLeave, function()
+		Util.tint(chipStroke, "Color", "button_border")
+	end)
+	local function open()
+		if self:Enabled() then
+			KeybindPopup.Toggle(self, dots)
+		end
+	end
+	self.Maid:Connect(dots.Activated, open)
+	self.Maid:Connect(chip.Activated, open)
+
+	function self:_OnMenuState(isOpen)
+		self._MenuOpen = isOpen
+		paintDots(isOpen)
+	end
+	function self:_RenderKeybind()
+		local text = KeyInput.text(self.BoundKey)
+		chip.Visible = self.BoundKey ~= nil
+		chipLabel.Text = text
+		chip.Size = UDim2.fromOffset(math.clamp(12 + #text * 7, CHIP_MIN, CHIP_MAX), CHIP_H)
+		chip.LayoutOrder = 2
+	end
+	self:_RenderKeybind()
+end
+
 local function new(section, opts)
 	opts = opts or {}
 	local self = Base.create(section, opts, "Toggle", "inline")
 	self.Value = opts.Default == true
+	self.Default = self.Value
+	Util.list(self.Control, "H", 6, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center)
 	local button, render = build(self.Control, self.Maid)
+	button.LayoutOrder = 1
 	function self:Normalize(v)
 		return v == true
 	end
@@ -2715,6 +2898,68 @@ local function new(section, opts)
 			self:Set(not self.Value)
 		end
 	end)
+
+	function self:SetKeybind(key, mode, silent)
+		local parsed = nil
+		if key ~= nil then
+			parsed = KeyInput.fromString(key)
+			if not parsed then
+				warn("[ArawadUI] SetKeybind: unsupported key ignored")
+				return self
+			end
+		end
+		if mode ~= nil and mode ~= "Toggle" and mode ~= "Hold" then
+			warn("[ArawadUI] SetKeybind: mode must be 'Toggle' or 'Hold'")
+			return self
+		end
+		if parsed and KeyInput.isReserved(parsed) then
+			notifyWarning("That key shows and hides the window.")
+			KeybindPopup.Refresh(self)
+			return self
+		end
+		if parsed and opts.AllowSharedKey ~= true then
+			for other in pairs(State.Toggles or {}) do
+				if other ~= self and other.BoundKey == parsed then
+					notifyWarning(KeyInput.text(parsed) .. " is already used by '" .. tostring(other.Title) .. "'.")
+					KeybindPopup.Refresh(self)
+					return self
+				end
+			end
+		end
+		KeyInput.release(self._bind)
+		self.BoundKey = parsed
+		if mode then
+			self.KeyMode = mode
+		end
+		if self._RenderKeybind then
+			self:_RenderKeybind()
+		end
+		KeybindPopup.Refresh(self)
+		if not silent and opts.OnKeybindChanged then
+			Util.safe("OnKeybindChanged", opts.OnKeybindChanged, self.BoundKey, self.KeyMode)
+		end
+		return self
+	end
+	function self:GetKeybind()
+		return self.BoundKey, self.KeyMode
+	end
+	function self:Reset()
+		self:SetKeybind(self.DefaultKey, self.DefaultMode)
+		self:Set(self.Default)
+		return self
+	end
+	local baseSetDisabled = self.SetDisabled
+	function self:SetDisabled(b)
+		if b and self._bind then
+			KeyInput.release(self._bind)
+			if KeybindPopup.IsOpenFor(self) then
+				KeybindPopup.Close()
+			end
+		end
+		return baseSetDisabled(self, b)
+	end
+
+	attachKeybind(self, opts)
 	render(self.Value, true)
 	if self.Flag then
 		self:_Commit(self.Value, true)
@@ -3083,6 +3328,395 @@ function Icons:Apply(label, spec)
 end
 
 return Icons
+end
+
+__modules["KeyInput"] = function(...)
+local import = ...
+local Env = import("Env")
+local State = import("State")
+local Util = import("Util")
+
+local KeyInput = { Binds = {}, CaptureState = nil, Connections = {}, Swallowing = false }
+
+local MOUSE = {}
+MOUSE[Enum.UserInputType.MouseButton2] = true
+MOUSE[Enum.UserInputType.MouseButton3] = true
+
+local SHORT = {
+	LeftShift = "LShift",
+	RightShift = "RShift",
+	LeftControl = "LCtrl",
+	RightControl = "RCtrl",
+	LeftAlt = "LAlt",
+	RightAlt = "RAlt",
+	Return = "Enter",
+	Backquote = "`",
+	MouseButton2 = "MB2",
+	MouseButton3 = "MB3",
+	Zero = "0",
+	One = "1",
+	Two = "2",
+	Three = "3",
+	Four = "4",
+	Five = "5",
+	Six = "6",
+	Seven = "7",
+	Eight = "8",
+	Nine = "9",
+}
+
+function KeyInput.keyOf(input)
+	if input.UserInputType == Enum.UserInputType.Keyboard then
+		return input.KeyCode
+	end
+	if MOUSE[input.UserInputType] then
+		return input.UserInputType
+	end
+	return nil
+end
+
+function KeyInput.valid(key)
+	if typeof(key) ~= "EnumItem" then
+		return false
+	end
+	if key.EnumType == Enum.KeyCode then
+		return key ~= Enum.KeyCode.Unknown
+	end
+	return MOUSE[key] == true
+end
+
+function KeyInput.fromString(name)
+	if typeof(name) == "EnumItem" then
+		return KeyInput.valid(name) and name or nil
+	end
+	if type(name) ~= "string" or name == "" or name == "None" then
+		return nil
+	end
+	if name == "MouseButton2" or name == "MouseButton3" then
+		return Enum.UserInputType[name]
+	end
+	local ok, key = pcall(function()
+		return Enum.KeyCode[name]
+	end)
+	if ok and KeyInput.valid(key) then
+		return key
+	end
+	return nil
+end
+
+function KeyInput.toString(key)
+	if typeof(key) == "EnumItem" then
+		return key.Name
+	end
+	return ""
+end
+
+function KeyInput.text(key)
+	if typeof(key) ~= "EnumItem" then
+		return "None"
+	end
+	return SHORT[key.Name] or key.Name
+end
+
+function KeyInput.isReserved(key)
+	if typeof(key) ~= "EnumItem" then
+		return false
+	end
+	for _, w in ipairs(State.Windows) do
+		if w and w.ToggleKey == key then
+			return true
+		end
+	end
+	return false
+end
+
+function KeyInput.isCapturing()
+	return KeyInput.CaptureState ~= nil or KeyInput.Swallowing
+end
+
+local function release(bind)
+	if bind.down then
+		bind.down = nil
+		Util.safe("Keybind", bind.released)
+	end
+end
+
+function KeyInput.release(bind)
+	if bind then
+		release(bind)
+	end
+end
+
+function KeyInput.releaseAll()
+	for bind in pairs(KeyInput.Binds) do
+		release(bind)
+	end
+end
+
+local function began(input, processed)
+	local key = KeyInput.keyOf(input)
+	local capture = KeyInput.CaptureState
+	if capture then
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			KeyInput.cancel()
+			KeyInput.Swallowing = true
+			return
+		end
+		if not key then
+			return
+		end
+		if Env.UserInputService:GetFocusedTextBox() then
+			return
+		end
+		if key == Enum.KeyCode.Escape then
+			KeyInput.CaptureState = nil
+			KeyInput.Swallowing = true
+			Util.safe("Keybind", capture.done, false)
+		elseif key == Enum.KeyCode.Backspace or (MOUSE[key] and not capture.allowMouse) then
+			KeyInput.cancel()
+		elseif key ~= Enum.KeyCode.Unknown then
+			KeyInput.CaptureState = nil
+			KeyInput.Swallowing = true
+			Util.safe("Keybind", capture.done, key)
+		end
+		return
+	end
+	if not key or processed or Env.UserInputService:GetFocusedTextBox() then
+		return
+	end
+	local list = {}
+	for bind in pairs(KeyInput.Binds) do
+		table.insert(list, bind)
+	end
+	for _, bind in ipairs(list) do
+		if KeyInput.Binds[bind] and not bind.down then
+			local ok, bound = pcall(bind.key)
+			if ok and bound == key then
+				bind.down = key
+				Util.safe("Keybind", bind.pressed)
+			end
+		end
+	end
+end
+
+local function ended(input)
+	local key = KeyInput.keyOf(input)
+	if key then
+		for bind in pairs(KeyInput.Binds) do
+			if bind.down == key then
+				release(bind)
+			end
+		end
+	end
+	if KeyInput.Swallowing then
+		task.delay(0.05, function()
+			KeyInput.Swallowing = false
+		end)
+	end
+end
+
+local function start()
+	if #KeyInput.Connections > 0 or not Env.UserInputService then
+		return
+	end
+	local uis = Env.UserInputService
+	table.insert(KeyInput.Connections, uis.InputBegan:Connect(function(input, processed)
+		began(input, processed)
+	end))
+	table.insert(KeyInput.Connections, uis.InputEnded:Connect(ended))
+	table.insert(KeyInput.Connections, uis.WindowFocusReleased:Connect(function()
+		KeyInput.cancel()
+		KeyInput.releaseAll()
+	end))
+end
+
+function KeyInput.bind(bind)
+	start()
+	KeyInput.Binds[bind] = true
+	return function()
+		release(bind)
+		KeyInput.Binds[bind] = nil
+	end
+end
+
+function KeyInput.capture(owner, allowMouse, done)
+	start()
+	KeyInput.cancel()
+	KeyInput.CaptureState = { owner = owner, allowMouse = allowMouse == true, done = done }
+end
+
+function KeyInput.cancel(owner)
+	local capture = KeyInput.CaptureState
+	if capture and (owner == nil or capture.owner == owner) then
+		KeyInput.CaptureState = nil
+		Util.safe("Keybind", capture.done, nil)
+	end
+end
+
+function KeyInput.destroy()
+	KeyInput.CaptureState = nil
+	KeyInput.releaseAll()
+	KeyInput.Binds = {}
+	for _, c in ipairs(KeyInput.Connections) do
+		c:Disconnect()
+	end
+	KeyInput.Connections = {}
+	KeyInput.Swallowing = false
+end
+
+return KeyInput
+end
+
+__modules["KeybindPopup"] = function(...)
+local import = ...
+local Theme = import("Theme")
+local Util = import("Util")
+local Popup = import("Popup")
+local KeyInput = import("KeyInput")
+local Segmented = import("Elements/Segmented")
+
+local KeybindPopup = {}
+
+local WIDTH, HEIGHT, PAD = 220, 186, 12
+
+local function isOpenFor(owner)
+	local cur = Popup.Current
+	return cur ~= nil and cur.keybindOwner == owner
+end
+
+function KeybindPopup.IsOpenFor(owner)
+	return isOpenFor(owner)
+end
+
+function KeybindPopup.Refresh(owner)
+	local cur = Popup.Current
+	if cur and cur.keybindOwner == owner and cur.refresh then
+		cur.refresh()
+	end
+end
+
+function KeybindPopup.Close()
+	local cur = Popup.Current
+	if cur and cur.keybindOwner then
+		Popup.close()
+	end
+end
+
+function KeybindPopup.Open(owner, anchor)
+	Popup.close()
+	local handle
+	handle = Popup.open(anchor, WIDTH, HEIGHT, function(panel, maid, h)
+		h.keybindOwner = owner
+		Util.text(panel, "Keybind Settings", "bold", "text_strong", {
+			Position = UDim2.fromOffset(PAD, 10),
+			Size = UDim2.new(1, -PAD * 2, 0, 20),
+			AutomaticSize = Enum.AutomaticSize.None,
+		})
+		Util.text(panel, "Key", "small", "text_muted", {
+			Position = UDim2.fromOffset(PAD, 36),
+			Size = UDim2.new(1, -PAD * 2, 0, 14),
+			AutomaticSize = Enum.AutomaticSize.None,
+		})
+		local field = Util.new("TextButton", {
+			Name = "KeyField",
+			Text = "",
+			AutoButtonColor = false,
+			Position = UDim2.fromOffset(PAD, 52),
+			Size = UDim2.new(1, -PAD * 2, 0, 30),
+			Theme = { BackgroundColor3 = "button_bg" },
+			Parent = panel,
+		})
+		Util.corner(field, Theme.Sizes.radius_control)
+		local fieldStroke = Util.stroke(field, "button_border")
+		local fieldLabel = Util.text(field, "", "body", "text", {
+			Size = UDim2.fromScale(1, 1),
+			AutomaticSize = Enum.AutomaticSize.None,
+			TextXAlignment = Enum.TextXAlignment.Center,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+		})
+		maid:Connect(field.MouseEnter, function()
+			Util.tint(field, "BackgroundColor3", "button_hover")
+		end)
+		maid:Connect(field.MouseLeave, function()
+			Util.tint(field, "BackgroundColor3", "button_bg")
+		end)
+		Util.text(panel, "Mode", "small", "text_muted", {
+			Position = UDim2.fromOffset(PAD, 92),
+			Size = UDim2.new(1, -PAD * 2, 0, 14),
+			AutomaticSize = Enum.AutomaticSize.None,
+		})
+		local modeHolder = Util.frame(panel, { Position = UDim2.fromOffset(PAD, 108), Size = UDim2.new(1, -PAD * 2, 0, 30) })
+		local _, renderMode = Segmented.build(modeHolder, { "Toggle", "Hold" }, maid, function(mode)
+			owner:SetKeybind(owner.BoundKey, mode)
+		end)
+		Util.text(panel, "Press ESC to clear the assigned key.", "secondary", "text_muted", {
+			Position = UDim2.fromOffset(PAD, 146),
+			Size = UDim2.new(1, -PAD * 2, 0, 30),
+			AutomaticSize = Enum.AutomaticSize.None,
+			TextWrapped = true,
+			TextYAlignment = Enum.TextYAlignment.Top,
+		})
+
+		local function refresh()
+			if owner.Capturing then
+				fieldLabel.Text = "Press any key..."
+				Theme.bind(fieldLabel, "TextColor3", "text_strong")
+				Theme.bind(fieldStroke, "Color", "primary_border")
+			else
+				local key = owner.BoundKey
+				fieldLabel.Text = key and KeyInput.text(key) or "Click to set a key"
+				Theme.bind(fieldLabel, "TextColor3", key and "text" or "text_muted")
+				Theme.bind(fieldStroke, "Color", "button_border")
+			end
+			renderMode(owner.KeyMode)
+		end
+		h.refresh = refresh
+
+		maid:Connect(field.Activated, function()
+			if KeyInput.Swallowing then
+				return
+			end
+			if owner.Capturing then
+				KeyInput.cancel(owner)
+				return
+			end
+			owner.Capturing = true
+			KeyInput.capture(owner, true, function(result)
+				owner.Capturing = false
+				if result == false then
+					owner:SetKeybind(nil)
+				elseif result then
+					owner:SetKeybind(result)
+				end
+				if field.Parent then
+					refresh()
+				end
+			end)
+			refresh()
+		end)
+		refresh()
+	end, function()
+		KeyInput.cancel(owner)
+		owner.Capturing = false
+		if owner._OnMenuState then
+			owner:_OnMenuState(false)
+		end
+	end)
+	if handle and owner._OnMenuState then
+		owner:_OnMenuState(true)
+	end
+	return handle
+end
+
+function KeybindPopup.Toggle(owner, anchor)
+	if isOpenFor(owner) then
+		KeybindPopup.Close()
+	else
+		KeybindPopup.Open(owner, anchor)
+	end
+end
+
+return KeybindPopup
 end
 
 __modules["Link/Core"] = function(...)
@@ -5214,6 +5848,7 @@ local State = import("State")
 local Util = import("Util")
 local Maid = import("Maid")
 local Env = import("Env")
+local KeyInput = import("KeyInput")
 
 local Popup = { Current = nil }
 local GAP = 6
@@ -5276,7 +5911,9 @@ function Popup.open(anchor, width, height, build, onClose)
 	maid:Connect(anchor:GetPropertyChangedSignal("AbsolutePosition"), handle.Reposition)
 	maid:Connect(Env.UserInputService.InputBegan, function(input)
 		if input.KeyCode == Enum.KeyCode.Escape then
-			handle.Close()
+			if not KeyInput.isCapturing() then
+				handle.Close()
+			end
 			return
 		end
 		if Util.isPress(input) then
@@ -7314,6 +7951,18 @@ function Util.glyph(parent, kind, size, token, bgToken, rotatable)
 		local d = Util.frame(holder, { Size = UDim2.new(0.6, 0, 0.6, 0), Position = UDim2.fromScale(0.5, 0.5), AnchorPoint = Vector2.new(0.5, 0.5), Theme = { BackgroundColor3 = token or "text" } })
 		d.BackgroundTransparency = 0
 		Util.corner(d, size)
+	elseif kind == "dots" then
+		local d = math.max(2, math.floor(size / 5))
+		for i = -1, 1 do
+			local dot = Util.new("Frame", {
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				Size = UDim2.fromOffset(d, d),
+				Position = UDim2.new(0.5, i * (d + 2), 0.5, 0),
+				Theme = { BackgroundColor3 = token or "text" },
+				Parent = holder,
+			})
+			Util.corner(dot, d)
+		end
 	elseif kind == "search" then
 		local ring = Util.frame(holder, { Size = UDim2.new(0.62, 0, 0.62, 0), Position = UDim2.fromScale(0.42, 0.42), AnchorPoint = Vector2.new(0.5, 0.5) })
 		Util.corner(ring, size)
@@ -7493,6 +8142,7 @@ local Sidebar = import("Sidebar")
 local Tab = import("Tab")
 local Search = import("Search")
 local Link = import("Link/Core")
+local KeyInput = import("KeyInput")
 
 local Window = {}
 Window.__index = Window
@@ -7792,7 +8442,7 @@ function Window.new(library, opts)
 	})
 
 	self.Maid:Connect(Env.UserInputService.InputBegan, function(input, processed)
-		if processed or Env.UserInputService:GetFocusedTextBox() then
+		if processed or Env.UserInputService:GetFocusedTextBox() or KeyInput.isCapturing() then
 			return
 		end
 		if input.KeyCode == self.ToggleKey then
@@ -8137,6 +8787,15 @@ function Window:AddLinkTab(opts)
 	return import("LinkTab").build(self, opts or {})
 end
 
+function Window:GetKeybinds()
+	return Config.snapshotKeybinds()
+end
+
+function Window:SetKeybinds(data)
+	Config.restoreKeybinds(data)
+	return self
+end
+
 function Window:Notify(opts)
 	return self.Library:Notify(opts)
 end
@@ -8173,6 +8832,7 @@ local Popup = import("Popup")
 local Config = import("Config")
 local Perf = import("Perf")
 local Link = import("Link/Core")
+local KeyInput = import("KeyInput")
 local Window = import("Window")
 
 local ArawadUI = {
@@ -8318,6 +8978,8 @@ function ArawadUI:Destroy()
 		pcall(State.Windows[i].Destroy, State.Windows[i])
 		State.Windows[i] = nil
 	end
+	KeyInput.destroy()
+	State.Toggles = {}
 	Util.cancelTweens()
 	Perf.stop()
 	Tooltip.reset()
