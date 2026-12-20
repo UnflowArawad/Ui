@@ -1,1478 +1,8120 @@
--- Unflow UI (based on the Vantix layout, rebranded)
--- Usage:
---   local Unflow = loadstring(game:HttpGet("https://raw.githubusercontent.com/UnflowArawad/Ui/refs/heads/main/ui.lua"))()
---   local win = Unflow:CreateWindow({ Title = "Unflow", Theme = "Unflow" })
---   local tab = win:AddTab("Main", "home")
---   tab:AddToggle({ Title = "Example", Default = false, Callback = function(v) end })
-
-local Players      = game:GetService("Players")
-local TweenService = game:GetService("TweenService")
-local RunService   = game:GetService("RunService")
-local UIS          = game:GetService("UserInputService")
-local CoreGui      = game:GetService("CoreGui")
-local HttpService  = game:GetService("HttpService")
-local TextService  = game:GetService("TextService")
-
-if not game:IsLoaded() then game.Loaded:Wait() end
-local player = Players.LocalPlayer
-while not player do
-	Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
-	player = Players.LocalPlayer
-end
-local camera = workspace.CurrentCamera
-while not camera do
-	workspace:GetPropertyChangedSignal("CurrentCamera"):Wait()
-	camera = workspace.CurrentCamera
+local __modules = {}
+local __cache = {}
+local __loading = {}
+local function __import(name)
+	local cached = __cache[name]
+	if cached ~= nil then
+		return cached
+	end
+	local loader = __modules[name]
+	if not loader then
+		error("ArawadUI: missing module " .. tostring(name), 2)
+	end
+	if __loading[name] then
+		error("ArawadUI: circular import of " .. tostring(name), 2)
+	end
+	__loading[name] = true
+	local value = loader(__import)
+	__loading[name] = nil
+	if value == nil then
+		value = true
+	end
+	__cache[name] = value
+	return value
 end
 
--- No custom icon pack; fall through to Footagesus lucide icons.
-local PACK_URL = ""
-local CACHE = "UnflowUI/assets1"
-local canCustom = typeof(getcustomasset) == "function" and typeof(writefile) == "function"
-	and typeof(readfile) == "function" and typeof(isfile) == "function"
-	and typeof(isfolder) == "function" and typeof(makefolder) == "function"
+__modules["Base64"] = function(...)
+local import = ...
 
-local b64decode = (crypt and (crypt.base64decode or crypt.base64_decode)) or base64_decode
-if typeof(b64decode) ~= "function" then
-	local map = {}
-	local chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-	for i = 1, 64 do map[chars:byte(i)] = i - 1 end
-	b64decode = function(s)
-		local out, n, bits, count = {}, 0, 0, 0
-		for i = 1, #s do
-			local v = map[s:byte(i)]
-			if v then
-				bits = bits * 64 + v
-				count += 6
-				if count >= 8 then
-					count -= 8
-					n += 1
-					out[n] = string.char(math.floor(bits / 2 ^ count) % 256)
-					bits = bits % 2 ^ count
+local Base64 = {}
+
+local alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+local lookup = {}
+for i = 1, #alphabet do
+	lookup[string.byte(alphabet, i)] = i - 1
+end
+lookup[string.byte("-")] = 62
+lookup[string.byte("_")] = 63
+
+function Base64.decode(input)
+	if type(input) ~= "string" then
+		return nil
+	end
+	local clean = string.gsub(input, "[^%w%+/%-_]", "")
+	local out = {}
+	local buffer, bits = 0, 0
+	local n = 0
+	for i = 1, #clean do
+		local v = lookup[string.byte(clean, i)]
+		if v ~= nil then
+			buffer = buffer * 64 + v
+			bits = bits + 6
+			if bits >= 8 then
+				bits = bits - 8
+				local p = 2 ^ bits
+				local byte = math.floor(buffer / p)
+				buffer = buffer - byte * p
+				n = n + 1
+				out[n] = string.char(byte)
+				if n % 4096 == 0 then
+					out = { table.concat(out) }
+					n = 1
 				end
 			end
 		end
-		return table.concat(out)
 	end
+	return table.concat(out)
 end
 
-local packData
-local function packEntry(key)
-	if packData == nil then
-		packData = false
-		local ok, raw = pcall(readfile, CACHE .. "/pack.json")
-		if ok and type(raw) == "string" then
-			local ok2, t = pcall(HttpService.JSONDecode, HttpService, raw)
-			if ok2 and type(t) == "table" then packData = t end
+function Base64.decodeFast(input, native)
+	if type(native) == "function" then
+		local ok, r = pcall(native, input)
+		if ok and type(r) == "string" and #r > 0 then
+			return r
 		end
 	end
-	return packData and packData[key]
+	return Base64.decode(input)
 end
 
-local imgCache = {}
-local function customImage(key)
-	local hit = imgCache[key]
-	if hit ~= nil then return hit or nil end
-	imgCache[key] = false
-	if not key:match("^[%w_%-]+$") then return nil end
-	local path = CACHE .. "/" .. key .. ".png"
-	if not isfile(path) then
-		local b64 = packEntry(key)
-		if type(b64) ~= "string" then return nil end
-		if not pcall(writefile, path, b64decode(b64)) then return nil end
+return Base64
+end
+
+__modules["Config"] = function(...)
+local import = ...
+local Env = import("Env")
+local State = import("State")
+local Util = import("Util")
+local Theme = import("Theme")
+
+local Config = { Folder = "ArawadHub" }
+
+local function configFolder()
+	return Config.Folder .. "/configs"
+end
+
+local function cleanName(name)
+	name = tostring(name or "")
+	name = string.gsub(name, "[^%w%-_ ]", "")
+	name = string.gsub(name, "^%s+", "")
+	name = string.gsub(name, "%s+$", "")
+	return name
+end
+
+local function memoryNotice()
+	if State.WarnedOnce.configMemory then
+		return
 	end
-	local ok, asset = pcall(getcustomasset, path)
-	if ok and type(asset) == "string" and asset ~= "" then
-		imgCache[key] = asset
-		return asset
+	State.WarnedOnce.configMemory = true
+	local lib = State.Library
+	if lib and lib.Notify then
+		lib:Notify({
+			Title = "Configs",
+			Text = "This executor has no file functions. Configs are kept in memory until you leave the game.",
+			Type = "warning",
+			Duration = 6,
+		})
+	end
+end
+
+function Config.serialize()
+	local data = {}
+	for flag, obj in pairs(State.FlagObjects) do
+		local ok, value = pcall(obj.Serialize or obj.Get, obj)
+		if ok and value ~= nil then
+			data[flag] = value
+		end
+	end
+	return { flags = data, theme = Theme.overrides(), version = 1 }
+end
+
+function Config.apply(data)
+	if type(data) ~= "table" then
+		return false, "config is not a table"
+	end
+	local flags = type(data.flags) == "table" and data.flags or data
+	if type(data.theme) == "table" then
+		Theme.reset()
+		Theme.set(data.theme)
+	end
+	for flag, value in pairs(flags) do
+		local obj = State.FlagObjects[flag]
+		if obj then
+			if obj.Deserialize then
+				Util.safe("Config " .. tostring(flag), obj.Deserialize, obj, value)
+			else
+				Util.safe("Config " .. tostring(flag), obj.Set, obj, value)
+			end
+		end
+	end
+	return true
+end
+
+function Config.save(name)
+	name = cleanName(name)
+	if name == "" then
+		return false, "enter a config name"
+	end
+	local text, err = Util.json(Config.serialize())
+	if not text then
+		return false, err
+	end
+	if not Env.hasFiles then
+		memoryNotice()
+		State.MemoryConfigs[name] = text
+		return true
+	end
+	local ok, werr = Env.write(configFolder() .. "/" .. name .. ".json", text)
+	if not ok then
+		return false, werr
+	end
+	return true
+end
+
+function Config.load(name)
+	name = cleanName(name)
+	if name == "" then
+		return false, "enter a config name"
+	end
+	local text
+	if Env.hasFiles then
+		text = Env.read(configFolder() .. "/" .. name .. ".json")
+	else
+		text = State.MemoryConfigs[name]
+	end
+	if not text then
+		return false, "config '" .. name .. "' not found"
+	end
+	local data = Util.unjson(text)
+	if type(data) ~= "table" then
+		return false, "config '" .. name .. "' is not valid JSON"
+	end
+	return Config.apply(data)
+end
+
+function Config.delete(name)
+	name = cleanName(name)
+	if name == "" then
+		return false, "enter a config name"
+	end
+	if not Env.hasFiles then
+		State.MemoryConfigs[name] = nil
+		return true
+	end
+	if not Env.delete(configFolder() .. "/" .. name .. ".json") then
+		return false, "could not delete '" .. name .. "'"
+	end
+	if Config.getAutoload() == name then
+		Config.setAutoload(nil)
+	end
+	return true
+end
+
+function Config.list()
+	local out = {}
+	if not Env.hasFiles then
+		for name in pairs(State.MemoryConfigs) do
+			table.insert(out, name)
+		end
+	else
+		for _, path in ipairs(Env.list(configFolder())) do
+			local file = string.match(tostring(path), "([^/\\]+)%.json$")
+			if file then
+				table.insert(out, file)
+			end
+		end
+	end
+	table.sort(out)
+	return out
+end
+
+function Config.getAutoload()
+	if not Env.hasFiles then
+		return State.MemoryConfigs.__autoload
+	end
+	local name = Env.read(Config.Folder .. "/autoload.txt")
+	if name then
+		name = cleanName(name)
+		if name ~= "" then
+			return name
+		end
 	end
 	return nil
 end
 
-local lucide, iconIndex = false, nil
-pcall(function()
-	iconIndex = loadstring(game:HttpGetAsync("https://raw.githubusercontent.com/Footagesus/Icons/refs/heads/main/lucide/dist/Icons.lua"))()
-end)
-if type(iconIndex) ~= "table" then iconIndex = nil end
-lucide = iconIndex ~= nil
-
-local function getLucide(iconName, size)
-	if not lucide or type(iconName) ~= "string" then return "" end
-	if iconIndex then return iconIndex[iconName] or "" end
-	return customImage(iconName) or ""
+function Config.setAutoload(name)
+	if not Env.hasFiles then
+		State.MemoryConfigs.__autoload = name
+		return true
+	end
+	if name == nil or name == "" then
+		return Env.delete(Config.Folder .. "/autoload.txt")
+	end
+	return Env.write(Config.Folder .. "/autoload.txt", cleanName(name))
 end
 
-local function isMobile()
-	local vp = camera.ViewportSize
-	return UIS.TouchEnabled and not UIS.MouseEnabled or vp.X < 600
+function Config.readUi()
+	local text = Env.hasFiles and Env.read(Config.Folder .. "/ui.json") or State.MemoryConfigs.__ui
+	local data = Util.unjson(text)
+	if type(data) == "table" then
+		return data
+	end
+	return {}
 end
 
--- Set your uploaded Roblox asset id here (or pass `Logo = "123..."` to CreateWindow).
-local LOGO_ASSET = "0"
-local function assetImage(id)
-	id = tostring(id)
-	if id == "0" or id == "" then return "" end
-	return "rbxassetid://"..id
+function Config.writeUi(patch)
+	local data = Config.readUi()
+	for k, v in pairs(patch) do
+		data[k] = v
+	end
+	local text = Util.json(data)
+	if not text then
+		return false
+	end
+	if Env.hasFiles then
+		return Env.write(Config.Folder .. "/ui.json", text)
+	end
+	State.MemoryConfigs.__ui = text
+	return true
 end
 
-local CORNER = 10
-local RISKY  = Color3.fromRGB(235, 80, 80)
-local BETA   = Color3.fromRGB(235, 190, 60)
-local ROW_PAD = 14
+return Config
+end
 
-local THEMES = {
-	Unflow = {
-		black    = Color3.fromRGB(0,   8,   16 ),
-		bg       = Color3.fromRGB(10,  22,  38 ),
-		surface  = Color3.fromRGB(14,  30,  50 ),
-		raised   = Color3.fromRGB(20,  44,  70 ),
-		border   = Color3.fromRGB(32,  70,  110),
-		borderHi = Color3.fromRGB(60,  120, 180),
-		muted    = Color3.fromRGB(110, 160, 200),
-		sub      = Color3.fromRGB(150, 200, 230),
-		text     = Color3.fromRGB(230, 245, 255),
-		white    = Color3.fromRGB(80,  180, 255),
-		logoTop  = Color3.fromRGB(150, 220, 255),
-		logoMid  = Color3.fromRGB(60,  160, 240),
-		logoBot  = Color3.fromRGB(20,  80,  160),
-	},
+__modules["ConfigTab"] = function(...)
+local import = ...
+local Theme = import("Theme")
+local Util = import("Util")
+local Config = import("Config")
+local Dialog = import("Dialog")
 
-	DeepUnflow = {
-		black    = Color3.fromRGB(0,   5,   15 ),
-		bg       = Color3.fromRGB(8,   18,  38 ),
-		surface  = Color3.fromRGB(12,  26,  52 ),
-		raised   = Color3.fromRGB(18,  38,  72 ),
-		border   = Color3.fromRGB(30,  60,  110),
-		borderHi = Color3.fromRGB(50,  90,  150),
-		muted    = Color3.fromRGB(80,  130, 180),
-		sub      = Color3.fromRGB(120, 170, 220),
-		text     = Color3.fromRGB(220, 240, 255),
-		white    = Color3.fromRGB(150, 210, 255),
-		logoTop  = Color3.fromRGB(100, 200, 255),
-		logoMid  = Color3.fromRGB(60,  140, 220),
-		logoBot  = Color3.fromRGB(20,  70,  150),
-	},
+local ConfigTab = {}
 
-	Dark = {
-		black    = Color3.fromRGB(0,   0,   0  ),
-		bg       = Color3.fromRGB(18,  18,  18 ),
-		surface  = Color3.fromRGB(24,  24,  24 ),
-		raised   = Color3.fromRGB(30,  30,  30 ),
-		border   = Color3.fromRGB(48,  48,  48 ),
-		borderHi = Color3.fromRGB(60,  60,  60 ),
-		muted    = Color3.fromRGB(120, 120, 120),
-		sub      = Color3.fromRGB(160, 160, 160),
-		text     = Color3.fromRGB(250, 250, 250),
-		white    = Color3.fromRGB(255, 255, 255),
-		logoTop  = Color3.fromRGB(210, 210, 210),
-		logoMid  = Color3.fromRGB(155, 155, 155),
-		logoBot  = Color3.fromRGB(90,  90,  90 ),
-	},
-
-	Blood = {
-		black    = Color3.fromRGB(0,   0,   0  ),
-		bg       = Color3.fromRGB(14,  4,   4  ),
-		surface  = Color3.fromRGB(22,  6,   6  ),
-		raised   = Color3.fromRGB(50,  8,   8  ),
-		border   = Color3.fromRGB(100, 10,  10 ),
-		borderHi = Color3.fromRGB(160, 20,  20 ),
-		muted    = Color3.fromRGB(160, 80,  80 ),
-		sub      = Color3.fromRGB(200, 110, 110),
-		text     = Color3.fromRGB(255, 220, 220),
-		white    = Color3.fromRGB(230, 30,  30 ),
-		logoTop  = Color3.fromRGB(220, 20,  20 ),
-		logoMid  = Color3.fromRGB(140, 10,  10 ),
-		logoBot  = Color3.fromRGB(60,  0,   0  ),
-	},
-
-	Neon = {
-		black    = Color3.fromRGB(0,   0,   0  ),
-		bg       = Color3.fromRGB(8,   6,   18 ),
-		surface  = Color3.fromRGB(12,  10,  28 ),
-		raised   = Color3.fromRGB(22,  16,  46 ),
-		border   = Color3.fromRGB(80,  0,   160),
-		borderHi = Color3.fromRGB(140, 0,   255),
-		muted    = Color3.fromRGB(160, 80,  200),
-		sub      = Color3.fromRGB(200, 120, 240),
-		text     = Color3.fromRGB(240, 220, 255),
-		white    = Color3.fromRGB(255, 0,   200),
-		logoTop  = Color3.fromRGB(200, 0,   255),
-		logoMid  = Color3.fromRGB(120, 0,   200),
-		logoBot  = Color3.fromRGB(60,  0,   120),
-	},
-
-	Light = {
-		black    = Color3.fromRGB(220, 220, 220),
-		bg       = Color3.fromRGB(245, 245, 248),
-		surface  = Color3.fromRGB(235, 235, 240),
-		raised   = Color3.fromRGB(210, 212, 220),
-		border   = Color3.fromRGB(180, 182, 192),
-		borderHi = Color3.fromRGB(140, 142, 155),
-		muted    = Color3.fromRGB(110, 112, 125),
-		sub      = Color3.fromRGB(70,  72,  85 ),
-		text     = Color3.fromRGB(20,  20,  30 ),
-		white    = Color3.fromRGB(50,  100, 220),
-		logoTop  = Color3.fromRGB(60,  80,  200),
-		logoMid  = Color3.fromRGB(100, 120, 210),
-		logoBot  = Color3.fromRGB(160, 175, 230),
-	},
+local THEME_TOKENS = {
+	{ "app_bg", "App background" },
+	{ "sidebar_bg", "Sidebar" },
+	{ "panel_bg", "Panels" },
+	{ "popup_bg", "Popups" },
+	{ "border", "Borders" },
+	{ "row_selected", "Selected row" },
+	{ "text", "Text" },
+	{ "text_secondary", "Secondary text" },
+	{ "text_muted", "Muted text" },
+	{ "primary_bg", "Primary button" },
+	{ "toggle_on", "Toggle on" },
+	{ "green", "Green" },
 }
 
-local activeThemeName = "Unflow"
-local K = {}
-for k, v in pairs(THEMES.Unflow) do
-	K[k] = v
-end
+function ConfigTab.build(window, opts)
+	local lib = window.Library
+	local tab = window:AddTab({ Name = opts.Name or "Settings", Icon = opts.Icon, Group = opts.Group })
 
--- ========================================================================
--- theme broadcasting
--- ========================================================================
-local themeBuckets = {}
-local themeCustom = {}
-
-local function registerThemeProp(instObj, prop, colorKey)
-	local bucket = themeBuckets[colorKey]
-	if not bucket then bucket = {}; themeBuckets[colorKey] = bucket end
-	bucket[#bucket + 1] = { inst = instObj, prop = prop }
-end
-
-local function registerThemeUpdater(cb, target, skipInitial, keys)
-	themeCustom[#themeCustom + 1] = { cb = cb, target = target }
-	if not skipInitial then pcall(cb) end
-end
-
-local function refreshThemeUpdaters()
-	for key, bucket in pairs(themeBuckets) do
-		local col = K[key]
-		local n = 0
-		for i = 1, #bucket do
-			local item = bucket[i]
-			if item.inst and item.inst.Parent then
-				n += 1; bucket[n] = item
-				pcall(function() item.inst[item.prop] = col end)
+	local configs = tab:AddSection({ Title = "Configs", Description = "Save every setting with a Flag to " .. Config.Folder .. "/configs.", Icon = opts.ConfigIcon })
+	local nameInput = configs:AddInput({ Title = "Config name", Placeholder = "default", Width = 200 })
+	local list = configs:AddDropdown({ Title = "Saved configs", Options = Config.list(), AllowNone = true, Placeholder = "None", Width = 200 })
+	local function refresh()
+		local names = Config.list()
+		list:SetOptions(names)
+	end
+	local function currentName()
+		local n = nameInput:Get()
+		if n == nil or n == "" then
+			n = list:Get()
+		end
+		return n
+	end
+	list:OnChanged(function(v)
+		if v then
+			nameInput:Set(v, true)
+		end
+	end)
+	configs:AddButton({
+		Title = "Save",
+		Description = "Writes the current values.",
+		ButtonText = "Save",
+		Style = "Primary",
+		Callback = function()
+			local ok, err = Config.save(currentName())
+			lib:Notify({ Title = "Config", Text = ok and ("Saved " .. tostring(currentName())) or tostring(err), Type = ok and "success" or "error" })
+			refresh()
+		end,
+	})
+	configs:AddButton({
+		Title = "Load",
+		Description = "Applies a saved config.",
+		ButtonText = "Load",
+		Callback = function()
+			local ok, err = Config.load(currentName())
+			lib:Notify({ Title = "Config", Text = ok and ("Loaded " .. tostring(currentName())) or tostring(err), Type = ok and "success" or "error" })
+		end,
+	})
+	configs:AddButton({
+		Title = "Delete",
+		Description = "Removes the config file.",
+		ButtonText = "Delete",
+		Style = "Danger",
+		Callback = function()
+			local name = currentName()
+			Dialog.show({
+				Title = "Delete config",
+				Text = "Delete '" .. tostring(name) .. "'? This cannot be undone.",
+				Buttons = {
+					{ Text = "Cancel" },
+					{
+						Text = "Delete",
+						Style = "Danger",
+						Callback = function()
+							local ok, err = Config.delete(name)
+							lib:Notify({ Title = "Config", Text = ok and ("Deleted " .. tostring(name)) or tostring(err), Type = ok and "success" or "error" })
+							refresh()
+						end,
+					},
+				},
+			})
+		end,
+	})
+	configs:AddButton({ Title = "Refresh list", ButtonText = "Refresh", Callback = refresh })
+	local auto = Config.getAutoload()
+	configs:AddToggle({
+		Title = "Load on start",
+		Description = auto and ("Loads '" .. auto .. "' when the UI opens.") or "Loads the selected config when the UI opens.",
+		Default = auto ~= nil,
+		Callback = function(v)
+			if v then
+				local name = currentName()
+				if name and name ~= "" then
+					Config.setAutoload(name)
+					lib:Notify({ Title = "Config", Text = "'" .. name .. "' loads on start", Type = "info" })
+				end
+			else
+				Config.setAutoload(nil)
 			end
+		end,
+	})
+
+	local ui = tab:AddSection({ Title = "Interface", Description = "Window behaviour.", Icon = opts.InterfaceIcon })
+	ui:AddKeybind({
+		Title = "Toggle UI",
+		Description = "Shows or hides the window.",
+		Default = window.ToggleKey and window.ToggleKey.Name or "RightShift",
+		ChangedCallback = function(key)
+			if key ~= "None" then
+				window:SetToggleKey(key)
+			end
+		end,
+	})
+	ui:AddToggle({
+		Title = "Collapsed sidebar",
+		Description = "Icons only, 52 px wide.",
+		Default = window.Sidebar.Collapsed,
+		Callback = function(v)
+			window.Sidebar:SetCollapsed(v)
+		end,
+	})
+	ui:AddButton({
+		Title = "Search settings",
+		Description = "Ctrl+K also opens it.",
+		ButtonText = "Open search",
+		Callback = function()
+			window:EnableSearch(true)
+		end,
+	})
+	ui:AddButton({
+		Title = "Unload UI",
+		Description = "Destroys the window and stops the Arawad Link.",
+		ButtonText = "Unload",
+		Style = "Danger",
+		Callback = function()
+			Dialog.show({
+				Title = "Unload UI",
+				Text = "The window closes and every connection is removed.",
+				Buttons = {
+					{ Text = "Cancel" },
+					{
+						Text = "Unload",
+						Style = "Danger",
+						Callback = function()
+							lib:Destroy()
+						end,
+					},
+				},
+			})
+		end,
+	})
+
+	local theme = tab:AddSection({ Title = "Theme", Description = "Override color tokens. Saved with configs.", Icon = opts.ThemeIcon, Collapsible = true, Collapsed = true })
+	local pickers = {}
+	for _, entry in ipairs(THEME_TOKENS) do
+		local token, label = entry[1], entry[2]
+		pickers[token] = theme:AddColorPicker({
+			Title = label,
+			Description = token,
+			Default = Theme.color(token),
+			Callback = function(c)
+				Theme.set({ [token] = c })
+			end,
+		})
+	end
+	theme:AddButton({
+		Title = "Reset theme",
+		ButtonText = "Reset",
+		Callback = function()
+			Theme.reset()
+			for token, picker in pairs(pickers) do
+				picker:Set(Theme.color(token), true)
+			end
+		end,
+	})
+	Util.safe("Config tab", opts.OnBuilt, tab)
+	return tab
+end
+
+return ConfigTab
+end
+
+__modules["Dialog"] = function(...)
+local import = ...
+local Theme = import("Theme")
+local State = import("State")
+local Util = import("Util")
+local Maid = import("Maid")
+local Env = import("Env")
+
+local Dialog = { Open = {} }
+
+function Dialog.show(opts)
+	opts = opts or {}
+	local layer = State.Layers.Dialog
+	if not layer then
+		return nil
+	end
+	local maid = Maid.new()
+	local closed = false
+	local obj = {}
+	local function close()
+		if closed then
+			return
 		end
-		for i = n + 1, #bucket do bucket[i] = nil end
+		closed = true
+		Dialog.Open[obj] = nil
+		maid:Cleanup()
 	end
-	local n = 0
-	for i = 1, #themeCustom do
-		local item = themeCustom[i]
-		if not item.target or item.target.Parent then
-			n += 1; themeCustom[n] = item
-			pcall(item.cb)
-		end
-	end
-	for i = n + 1, #themeCustom do themeCustom[i] = nil end
-end
+	obj.Close = close
+	Dialog.Open[obj] = true
 
-local function setTheme(name)
-	if not THEMES[name] then return end
-	activeThemeName = name
-	for k, v in pairs(THEMES[name]) do K[k] = v end
-	refreshThemeUpdaters()
-end
-
-local function shade(color, factor)
-	local h, s, v = color:ToHSV()
-	v = math.clamp(v * factor, 0, 1)
-	if factor < 1 then s = math.clamp(s * 1.05, 0, 1) end
-	return Color3.fromHSV(h, s, v)
-end
-
-local function setAccentColor(color)
-	if typeof(color) ~= "Color3" then return end
-	K.white   = color
-	K.logoTop = shade(color, 1.35)
-	K.logoMid = color
-	K.logoBot = shade(color, 0.55)
-	refreshThemeUpdaters()
-end
-
--- ========================================================================
--- shared helpers
--- ========================================================================
-local function randomName()
-	local chars = {}
-	for i = 1, math.random(10, 16) do
-		local r = math.random(1, 52)
-		chars[i] = string.char(r <= 26 and 64 + r or 70 + r)
-	end
-	return table.concat(chars)
-end
-
-local function inst(cls, props, parent)
-	local o = Instance.new(cls)
-	for k, v in pairs(props or {}) do o[k] = v end
-	if parent then o.Parent = parent end
-	return o
-end
-
-local function tw(obj, goals, t, style, dir)
-	return TweenService:Create(obj,
-		TweenInfo.new(t or 0.15, style or Enum.EasingStyle.Quint, dir or Enum.EasingDirection.Out),
-		goals)
-end
-
-local MOUSE1 = Enum.UserInputType.MouseButton1
-local MOUSE_MOVE = Enum.UserInputType.MouseMovement
-local TOUCH = Enum.UserInputType.Touch
-
-local function trackDrag(onMove, onEnd)
-	local moveConn, endConn
-	local function stop()
-		if not moveConn then return end
-		moveConn:Disconnect(); endConn:Disconnect()
-		moveConn, endConn = nil, nil
-		if onEnd then onEnd() end
-	end
-	moveConn = UIS.InputChanged:Connect(function(i)
-		if i.UserInputType == MOUSE_MOVE or i.UserInputType == TOUCH then onMove(i) end
-	end)
-	endConn = UIS.InputEnded:Connect(function(i)
-		if i.UserInputType == MOUSE1 or i.UserInputType == TOUCH then stop() end
-	end)
-	return stop
-end
-
-local function rnd(p, r) return inst("UICorner", { CornerRadius = UDim.new(0, r or CORNER) }, p) end
-local function pad(p, l, r, t, b)
-	return inst("UIPadding", {
-		PaddingLeft = UDim.new(0, l or 0), PaddingRight = UDim.new(0, r or 0),
-		PaddingTop = UDim.new(0, t or 0), PaddingBottom = UDim.new(0, b or 0),
-	}, p)
-end
-local function brd(p, col, thick)
-	local colorKey, color = "border", col
-	if typeof(col) == "string" then colorKey, color = col, nil end
-	local stroke = inst("UIStroke", {
-		Color = color or K[colorKey] or K.border,
-		Thickness = thick or 1,
-		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-	}, p)
-	if not color then registerThemeProp(stroke, "Color", colorKey) end
-	return stroke
-end
-
-local function frame(parent, p)
-	local colorKey, color = p.colorKey, p.color
-	if typeof(color) == "string" then colorKey, color = color, nil end
-	if not color and not colorKey and p.trans ~= 1 then colorKey = "surface" end
-	local f = inst(p.class or "Frame", {
-		BackgroundColor3 = color or (colorKey and K[colorKey]) or K.surface,
-		BackgroundTransparency = p.trans or 0,
-		BorderSizePixel = 0,
-		Size = p.size or UDim2.fromScale(1, 1),
-		Position = p.pos or UDim2.fromScale(0, 0),
-		AnchorPoint = p.anchor or Vector2.zero,
-		Name = p.name or "Frame",
-		ZIndex = p.z or 1,
-		ClipsDescendants = p.clip or false,
-	}, parent)
-	if colorKey then registerThemeProp(f, "BackgroundColor3", colorKey) end
-	return f
-end
-
-local function lbl(parent, p)
-	local colorKey, color = p.colorKey, p.color
-	if typeof(color) == "string" then colorKey, color = color, nil end
-	if not color and not colorKey then colorKey = "text" end
-	local l = inst("TextLabel", {
-		BackgroundTransparency = 1, AutoLocalize = false,
-		Font = p.font or Enum.Font.GothamMedium,
-		Text = p.text or "",
-		TextColor3 = color or K[colorKey] or K.text,
-		TextSize = p.size or 14,
-		TextXAlignment = p.xa or Enum.TextXAlignment.Left,
-		TextYAlignment = p.ya or Enum.TextYAlignment.Center,
-		TextTransparency = p.trans or 0,
-		TextWrapped = p.wrap or false,
-		Size = p.sz or UDim2.fromScale(1, 1),
-		Position = p.pos or UDim2.fromScale(0, 0),
-		AnchorPoint = p.anchor or Vector2.zero,
-		Name = p.name or "Lbl",
-		ZIndex = p.z or 2,
-	}, parent)
-	if colorKey then registerThemeProp(l, "TextColor3", colorKey) end
-	return l
-end
-
-local function btn(parent, p)
-	local colorKey, color = p.colorKey, p.color
-	if typeof(color) == "string" then colorKey, color = color, nil end
-	local tcKey, tc = p.tcKey, p.tc
-	if typeof(tc) == "string" then tcKey, tc = tc, nil end
-	if not color and not colorKey then colorKey = "raised" end
-	if not tc and not tcKey then tcKey = "text" end
-	local b = inst("TextButton", {
-		BackgroundColor3 = color or K[colorKey] or K.raised,
-		BackgroundTransparency = p.trans or 0,
-		BorderSizePixel = 0, AutoLocalize = false,
-		Font = p.font or Enum.Font.GothamMedium,
-		Text = p.text or "",
-		TextColor3 = tc or K[tcKey] or K.text,
-		TextSize = p.size or 14,
-		TextXAlignment = p.xa or Enum.TextXAlignment.Center,
+	local backdrop = maid:Give(Util.new("TextButton", {
+		Text = "",
 		AutoButtonColor = false,
-		Size = p.sz or UDim2.new(0, 80, 0, 34),
-		Position = p.pos or UDim2.fromScale(0, 0),
-		AnchorPoint = p.anchor or Vector2.zero,
-		Name = p.name or "Btn",
-		ZIndex = p.z or 3,
-	}, parent)
-	if colorKey then registerThemeProp(b, "BackgroundColor3", colorKey) end
-	if tcKey then registerThemeProp(b, "TextColor3", tcKey) end
-	return b
-end
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 0.45,
+		Theme = { BackgroundColor3 = "backdrop" },
+		Parent = layer,
+	}))
+	maid:Connect(backdrop.Activated, close)
 
-local function img(parent, p)
-	local colorKey, color = p.colorKey, p.color
-	if typeof(color) == "string" then colorKey, color = color, nil end
-	if not color and not colorKey then colorKey = "text" end
-	local i = inst("ImageLabel", {
+	local width = math.min(tonumber(opts.Width) or 420, Util.viewport().X - 32)
+	local holder, panel = Util.popupPanel(layer, UDim2.fromOffset(width, 0), "panel_bg")
+	maid:Give(holder)
+	holder.AnchorPoint = Vector2.new(0.5, 0.5)
+	holder.Position = UDim2.fromScale(0.5, 0.5)
+	panel.Size = UDim2.new(1, 0, 0, 0)
+	panel.AutomaticSize = Enum.AutomaticSize.Y
+	maid:Connect(panel:GetPropertyChangedSignal("AbsoluteSize"), function()
+		holder.Size = UDim2.fromOffset(width, panel.AbsoluteSize.Y)
+	end)
+	panel:FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(0, Theme.Sizes.radius_modal)
+	Util.pad(panel, 16, 16, 16, 16)
+	Util.list(panel, "V", 12)
+
+	local head = Util.frame(panel, { Size = UDim2.new(1, 0, 0, 20), LayoutOrder = 1 })
+	Util.text(head, tostring(opts.Title or ""), "title", "text_strong", {
+		Size = UDim2.new(1, -24, 1, 0),
+		AutomaticSize = Enum.AutomaticSize.None,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	local x = Util.new("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
 		BackgroundTransparency = 1,
-		Image = p.img or "",
-		ImageColor3 = color or K[colorKey] or K.text,
-		Size = p.sz or UDim2.fromScale(1, 1),
-		Position = p.pos or UDim2.fromScale(0, 0),
-		AnchorPoint = p.anchor or Vector2.zero,
-		Name = p.name or "Img",
-		ZIndex = p.z or 2,
-		ScaleType = Enum.ScaleType.Fit,
-	}, parent)
-	if colorKey then registerThemeProp(i, "ImageColor3", colorKey) end
-	return i
-end
-
--- ========================================================================
--- widget primitives
--- ========================================================================
-local function makeToggle(parent, initialState)
-	local state = initialState or false
-	local W, H, KN = 40, 22, 16
-	local track = frame(parent, {
-		name = "Track", color = state and K.white or K.raised,
-		size = UDim2.new(0, W, 0, H), z = 5,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, 0, 0.5, 0),
+		Size = UDim2.fromOffset(20, 20),
+		Parent = head,
 	})
-	rnd(track, 99); brd(track, "border", 1)
-	local knob = frame(track, {
-		name = "Knob", color = state and K.black or K.white,
-		size = UDim2.new(0, KN, 0, KN),
-		pos = UDim2.new(0, state and W - KN - 3 or 3, 0.5, 0),
-		anchor = Vector2.new(0, 0.5), z = 6,
-	})
-	rnd(knob, 99)
-	local changedEvent = Instance.new("BindableEvent"); changedEvent.Parent = track
+	local g = Util.glyph(x, "close", 10, "text_muted")
+	g.Position = UDim2.fromOffset(5, 5)
+	maid:Connect(x.Activated, close)
 
-	local function update(s, animate)
-		state = s
-		local tx = s and W - KN - 3 or 3
-		local tc = s and K.white or K.raised
-		local kc = s and K.black or K.white
-		if animate then
-			tw(knob, { Position = UDim2.new(0, tx, 0.5, 0), BackgroundColor3 = kc }, 0.18):Play()
-			tw(track, { BackgroundColor3 = tc }, 0.18):Play()
-		else
-			knob.Position = UDim2.new(0, tx, 0.5, 0)
-			track.BackgroundColor3 = tc; knob.BackgroundColor3 = kc
-		end
-	end
-	registerThemeUpdater(function() update(state, false) end, track, true)
-
-	local hit = inst("TextButton", {
-		BackgroundTransparency = 1, Text = "",
-		Size = UDim2.fromScale(1, 1), ZIndex = 7, AutoButtonColor = false,
-	}, track)
-	hit.MouseButton1Click:Connect(function()
-		update(not state, true); changedEvent:Fire(state)
-	end)
-	return {
-		frame = track,
-		set = function(_, v) update(v and true or false, true); changedEvent:Fire(state) end,
-		get = function() return state end,
-		changed = changedEvent.Event,
-	}
-end
-
-local function makeSlider(parent, minV, maxV, defaultV, decimals)
-	decimals = decimals or 0
-	local val = math.clamp(defaultV or minV, minV, maxV)
-	local TRACK_H, KNOB_S = 5, 14
-	local changedEvent = Instance.new("BindableEvent")
-	local wrap = frame(parent, {
-		name = "SliderWrap", trans = 1,
-		size = UDim2.new(1, 0, 0, KNOB_S + 10), z = 5,
-	})
-	changedEvent.Parent = wrap
-	local track = frame(wrap, {
-		name = "Track", colorKey = "border",
-		size = UDim2.new(1, -KNOB_S, 0, TRACK_H),
-		pos = UDim2.new(0, KNOB_S / 2, 0.5, 0), anchor = Vector2.new(0, 0.5), z = 5,
-	})
-	rnd(track, 99)
-	local fill = frame(track, { name = "Fill", colorKey = "white", size = UDim2.new(0, 0, 1, 0), z = 6 })
-	rnd(fill, 99)
-	local knob = frame(track, {
-		name = "Knob", colorKey = "white",
-		size = UDim2.new(0, KNOB_S, 0, KNOB_S),
-		pos = UDim2.new(0, 0, 0.5, 0), anchor = Vector2.new(0.5, 0.5), z = 7,
-	})
-	rnd(knob, 99)
-
-	local function setValue(v, silent)
-		local nv = math.clamp(v, minV, maxV)
-		local mult = 10 ^ decimals
-		nv = math.floor(nv * mult + 0.5) / mult
-		val = nv
-		local pct = (val - minV) / (maxV - minV)
-		fill.Size = UDim2.new(pct, 0, 1, 0)
-		knob.Position = UDim2.new(pct, 0, 0.5, 0)
-		if not silent then changedEvent:Fire(val) end
-	end
-
-	local hit = inst("TextButton", {
-		BackgroundTransparency = 1, Text = "",
-		Size = UDim2.fromScale(1, 1), ZIndex = 8, AutoButtonColor = false,
-	}, wrap)
-	local dragging, stopDrag = false, nil
-	local function onInput(input)
-		local abs = track.AbsolutePosition.X
-		local sz = track.AbsoluteSize.X
-		local pct = math.clamp((input.Position.X - abs) / sz, 0, 1)
-		setValue(minV + pct * (maxV - minV))
-	end
-	hit.InputBegan:Connect(function(inp)
-		if inp.UserInputType == MOUSE1 or inp.UserInputType == TOUCH then
-			dragging = true; onInput(inp)
-			if stopDrag then stopDrag() end
-			stopDrag = trackDrag(function(i) if dragging then onInput(i) end end, function() dragging = false end)
-		end
-	end)
-	wrap.Destroying:Connect(function() if stopDrag then stopDrag() end end)
-	setValue(val, true)
-
-	return {
-		frame = wrap,
-		setValue = setValue,
-		getValue = function() return val end,
-		changed = changedEvent.Event,
-	}
-end
-
-local function makeDropdown(parent, options, default, onOpen)
-	local selected = type(default) == "string" and default or (options[default or 1] or options[1] or "")
-	local open = false
-	local changedEvent = Instance.new("BindableEvent")
-	local W, H = 150, 28
-
-	local wrap = frame(parent, { name = "DDWrap", trans = 1, size = UDim2.new(0, W, 0, H), z = 10 })
-	changedEvent.Parent = wrap
-	local header = btn(wrap, {
-		name = "DHead", text = "  " .. selected, size = 13, colorKey = "bg", tcKey = "text",
-		sz = UDim2.new(1, 0, 1, 0), z = 11, xa = Enum.TextXAlignment.Left,
-	})
-	header.TextTruncate = Enum.TextTruncate.AtEnd
-	rnd(header, 6); brd(header, "border", 1)
-	local arrow = lbl(header, {
-		text = "v", font = Enum.Font.GothamBold, size = 12, colorKey = "sub",
-		sz = UDim2.new(0, 20, 1, 0), pos = UDim2.new(1, -24, 0, 0), z = 12,
-		xa = Enum.TextXAlignment.Center,
-	})
-	local list = inst("ScrollingFrame", {
-		Name = "List", BackgroundColor3 = K.raised, BorderSizePixel = 0,
-		Size = UDim2.new(0, W, 0, 0), Position = UDim2.new(0, 0, 0, H + 2),
-		ClipsDescendants = true, ZIndex = 150, Visible = false,
-		ScrollBarThickness = 3, ScrollBarImageColor3 = K.border,
-		CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
-	}, wrap)
-	registerThemeProp(list, "BackgroundColor3", "raised")
-	rnd(list, 6); brd(list, "border", 1)
-	inst("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, list)
-
-	local function closeIt()
-		open = false
-		tw(list, { Size = UDim2.new(0, W, 0, 0) }, 0.12):Play()
-		task.delay(0.13, function() if not open then list.Visible = false end end)
-	end
-	local function populate()
-		for _, c in ipairs(list:GetChildren()) do if c:IsA("TextButton") then c:Destroy() end end
-		for i, opt in ipairs(options) do
-			local isSel = opt == selected
-			local ob = btn(list, {
-				text = "  " .. opt, size = 12, colorKey = "raised",
-				tcKey = isSel and "white" or "sub",
-				sz = UDim2.new(1, 0, 0, 26), z = 151, xa = Enum.TextXAlignment.Left,
-			})
-			ob.LayoutOrder = i
-			ob.MouseEnter:Connect(function() tw(ob, { BackgroundColor3 = K.border }, 0.08):Play() end)
-			ob.MouseLeave:Connect(function() tw(ob, { BackgroundColor3 = K.raised }, 0.08):Play() end)
-			ob.MouseButton1Click:Connect(function()
-				selected = opt
-				header.Text = "  " .. selected
-				closeIt(); changedEvent:Fire(selected); populate()
-			end)
-		end
-	end
-	populate()
-
-	header.MouseButton1Click:Connect(function()
-		if onOpen and not open then pcall(onOpen) end
-		open = not open
-		if open then
-			list.Visible = true
-			tw(list, { Size = UDim2.new(0, W, 0, math.min(180, #options * 26)) }, 0.16):Play()
-			tw(arrow, { Rotation = 180 }, 0.15):Play()
-		else
-			closeIt(); tw(arrow, { Rotation = 0 }, 0.15):Play()
-		end
-	end)
-
-	return {
-		frame = wrap,
-		getValue = function() return selected end,
-		setValue = function(_, v)
-			if type(v) == "number" then selected = options[v] or selected else selected = v end
-			header.Text = "  " .. selected
-			populate(); changedEvent:Fire(selected)
-		end,
-		setOptions = function(_, newOpts)
-			options = newOpts
-			local found = false
-			for _, o in ipairs(options) do if o == selected then found = true break end end
-			if not found then selected = options[1] or ""; header.Text = "  " .. selected end
-			populate()
-		end,
-		changed = changedEvent.Event,
-		close = closeIt,
-	}
-end
-
-local function makeTextBox(parent, placeholder, defaultText)
-	local changedEvent = Instance.new("BindableEvent")
-	local box = inst("TextBox", {
-		Name = "Input", AutoLocalize = false,
-		BackgroundColor3 = K.bg, BorderSizePixel = 0,
-		Font = Enum.Font.GothamMedium, Text = defaultText or "",
-		PlaceholderText = placeholder or "...",
-		PlaceholderColor3 = K.muted, TextColor3 = K.text,
-		TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
-		ClearTextOnFocus = false, TextTruncate = Enum.TextTruncate.AtEnd,
-		Size = UDim2.new(0, 150, 0, 28), ZIndex = 10,
-	}, parent)
-	changedEvent.Parent = box
-	rnd(box, 6); brd(box, "border", 1); pad(box, 8, 8, 0, 0)
-	registerThemeProp(box, "BackgroundColor3", "bg")
-	registerThemeProp(box, "PlaceholderColor3", "muted")
-	registerThemeProp(box, "TextColor3", "text")
-	box.FocusLost:Connect(function(enterPressed) changedEvent:Fire(box.Text, enterPressed) end)
-	return {
-		frame = box,
-		getText = function() return box.Text end,
-		setText = function(_, t) box.Text = tostring(t); changedEvent:Fire(box.Text, false) end,
-		changed = changedEvent.Event,
-	}
-end
-
-local function makeColorPicker(parent, defaultColor, onOpen)
-	local col = defaultColor or Color3.new(1, 1, 1)
-	local h, s, v = col:ToHSV()
-	local changedEvent = Instance.new("BindableEvent")
-	local open = false
-	local PH = 26
-
-	local wrap = frame(parent, { name = "CPWrap", trans = 1, size = UDim2.new(0, 48, 0, PH), z = 10 })
-	changedEvent.Parent = wrap
-	local sw = btn(wrap, {
-		name = "Sw", text = "", color = col,
-		sz = UDim2.new(1, 0, 1, 0), z = 11,
-	})
-	rnd(sw, 6); brd(sw, "border", 1)
-
-	local PANEL_W, PANEL_H = 180, 170
-	local panel = frame(wrap, {
-		name = "Panel", colorKey = "raised",
-		size = UDim2.new(0, PANEL_W, 0, PANEL_H),
-		pos = UDim2.new(0, -130, 0, PH + 4), z = 150, clip = true,
-	})
-	panel.Visible = false
-	rnd(panel, 8); brd(panel, "border", 1); pad(panel, 8, 8, 8, 8)
-
-	local svMap = inst("TextButton", {
-		Name = "SV", BackgroundColor3 = Color3.fromHSV(h, 1, 1),
-		Text = "", Size = UDim2.new(1, 0, 0, 100),
-		ZIndex = 151, AutoButtonColor = false,
-	}, panel)
-	rnd(svMap, 6)
-	local wg = frame(svMap, { size = UDim2.fromScale(1, 1), color = Color3.new(1, 1, 1), z = 152 })
-	rnd(wg, 6)
-	inst("UIGradient", {
-		Color = ColorSequence.new(Color3.new(1, 1, 1)),
-		Transparency = NumberSequence.new({
-			NumberSequenceKeypoint.new(0, 0),
-			NumberSequenceKeypoint.new(1, 1),
-		}),
-	}, wg)
-	local bg = frame(svMap, { size = UDim2.fromScale(1, 1), color = Color3.new(0, 0, 0), z = 153 })
-	rnd(bg, 6)
-	inst("UIGradient", {
-		Rotation = 90,
-		Transparency = NumberSequence.new({
-			NumberSequenceKeypoint.new(0, 1),
-			NumberSequenceKeypoint.new(1, 0),
-		}),
-	}, bg)
-	local svCur = frame(bg, {
-		size = UDim2.new(0, 10, 0, 10), trans = 1, anchor = Vector2.new(0.5, 0.5),
-		pos = UDim2.new(s, 0, 1 - v, 0), z = 155,
-	})
-	rnd(svCur, 99); brd(svCur, Color3.new(1, 1, 1), 2)
-
-	local hueTrack = inst("TextButton", {
-		Name = "Hue", BackgroundColor3 = Color3.new(1, 1, 1), Text = "",
-		Size = UDim2.new(1, 0, 0, 12), Position = UDim2.new(0, 0, 0, 108),
-		ZIndex = 151, AutoButtonColor = false,
-	}, panel)
-	rnd(hueTrack, 6)
-	inst("UIGradient", {
-		Color = ColorSequence.new({
-			ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 0, 0)),
-			ColorSequenceKeypoint.new(0.17, Color3.fromRGB(255, 255, 0)),
-			ColorSequenceKeypoint.new(0.33, Color3.fromRGB(0, 255, 0)),
-			ColorSequenceKeypoint.new(0.5, Color3.fromRGB(0, 255, 255)),
-			ColorSequenceKeypoint.new(0.67, Color3.fromRGB(0, 0, 255)),
-			ColorSequenceKeypoint.new(0.83, Color3.fromRGB(255, 0, 255)),
-			ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 0, 0)),
-		}),
-	}, hueTrack)
-	local hCur = frame(hueTrack, {
-		size = UDim2.new(0, 4, 1, 4), pos = UDim2.new(h, 0, 0.5, 0),
-		anchor = Vector2.new(0.5, 0.5), color = Color3.new(1, 1, 1), z = 155,
-	})
-	rnd(hCur, 2); brd(hCur, Color3.new(0, 0, 0), 1)
-
-	local hexLbl = lbl(panel, {
-		text = "", font = Enum.Font.Code, size = 12, colorKey = "text",
-		sz = UDim2.new(1, 0, 0, 16), pos = UDim2.new(0, 0, 0, 130), z = 151,
-		xa = Enum.TextXAlignment.Center,
-	})
-
-	local function refresh(silent)
-		col = Color3.fromHSV(h, s, v)
-		sw.BackgroundColor3 = col
-		svMap.BackgroundColor3 = Color3.fromHSV(h, 1, 1)
-		svCur.Position = UDim2.new(s, 0, 1 - v, 0)
-		hCur.Position = UDim2.new(h, 0, 0.5, 0)
-		hexLbl.Text = string.format("#%02X%02X%02X",
-			math.floor(col.R * 255 + 0.5), math.floor(col.G * 255 + 0.5), math.floor(col.B * 255 + 0.5))
-		if not silent then changedEvent:Fire(col) end
-	end
-
-	local dragSV, dragH, stopDrag = false, false, nil
-	local function updateSV(inp)
-		local w, hh = svMap.AbsoluteSize.X, svMap.AbsoluteSize.Y
-		if w <= 0 or hh <= 0 then return end
-		local px = math.clamp(inp.Position.X - svMap.AbsolutePosition.X, 0, w)
-		local py = math.clamp(inp.Position.Y - svMap.AbsolutePosition.Y, 0, hh)
-		s = px / w; v = 1 - py / hh; refresh()
-	end
-	local function updateH(inp)
-		local w = hueTrack.AbsoluteSize.X
-		if w <= 0 then return end
-		local px = math.clamp(inp.Position.X - hueTrack.AbsolutePosition.X, 0, w)
-		h = px / w; refresh()
-	end
-
-	svMap.InputBegan:Connect(function(inp)
-		if inp.UserInputType == MOUSE1 or inp.UserInputType == TOUCH then
-			dragSV = true; updateSV(inp)
-			if stopDrag then stopDrag() end
-			stopDrag = trackDrag(function(i)
-				if dragSV then updateSV(i) elseif dragH then updateH(i) end
-			end, function() dragSV, dragH = false, false end)
-		end
-	end)
-	hueTrack.InputBegan:Connect(function(inp)
-		if inp.UserInputType == MOUSE1 or inp.UserInputType == TOUCH then
-			dragH = true; updateH(inp)
-			if stopDrag then stopDrag() end
-			stopDrag = trackDrag(function(i)
-				if dragSV then updateSV(i) elseif dragH then updateH(i) end
-			end, function() dragSV, dragH = false, false end)
-		end
-	end)
-	wrap.Destroying:Connect(function() if stopDrag then stopDrag() end end)
-
-	local function closeIt() open = false; panel.Visible = false end
-	sw.MouseButton1Click:Connect(function()
-		if not open and onOpen then pcall(onOpen) end
-		open = not open; panel.Visible = open
-	end)
-
-	refresh(true)
-	return {
-		frame = wrap,
-		getValue = function() return col end,
-		setValue = function(_, c) col = c; h, s, v = c:ToHSV(); refresh() end,
-		changed = changedEvent.Event,
-		close = closeIt,
-	}
-end
-
--- ========================================================================
--- UnflowUI module
--- ========================================================================
-local UnflowUI = {}
-UnflowUI.Debug = false
-UnflowUI.Themes = THEMES
-UnflowUI.Version = "0.2.0"
-
-local function safeCall(fn, ...)
-	local ok, err = pcall(fn, ...)
-	if not ok and UnflowUI.Debug then warn("[UnflowUI] " .. tostring(err)) end
-end
-
-local UnflowPanels = {}
-local function closeUnflowPanels()
-	for _, p in ipairs(UnflowPanels) do pcall(function() p:Destroy() end) end
-	table.clear(UnflowPanels)
-end
-
-function UnflowUI:SetTheme(name) setTheme(name) end
-function UnflowUI:GetTheme() return activeThemeName end
-function UnflowUI:SetAccentColor(c) setAccentColor(c) end
-function UnflowUI:GetAccentColor() return K.white end
-function UnflowUI:RegisterTheme(name, palette)
-	assert(type(name) == "string" and type(palette) == "table", "RegisterTheme(name, palette)")
-	THEMES[name] = palette
-end
-
-function UnflowUI:CreateWindow(config)
-	config = config or {}
-	if config.Theme and THEMES[config.Theme] then setTheme(config.Theme) end
-	if config.AccentColor then setAccentColor(config.AccentColor) end
-
-	local allClosers = {}
-	local MOBILE = isMobile()
-	local vp = camera.ViewportSize
-	local WIN_W = config.Size and math.clamp(config.Size[1], 200, vp.X - 20) or math.min(vp.X - 20, 680)
-	local WIN_H = config.Size and math.clamp(config.Size[2], 200, vp.Y - 40) or math.min(vp.Y - 40, 420)
-	local SIDE_W = math.clamp(math.floor(WIN_W * 0.25), 90, 170)
-	local TITLE = config.Title or "Unflow"
-	local LOGO = (config.Logo or config.LogoID) and tostring(config.Logo or config.LogoID) or LOGO_ASSET
-
-	local guiParent = CoreGui
-	pcall(function()
-		if typeof(gethui) == "function" then guiParent = gethui()
-		elseif typeof(cloneref) == "function" then guiParent = cloneref(CoreGui) end
-	end)
-
-	local existing = getgenv().UnflowUIGui
-	if typeof(existing) == "Instance" and existing.Parent then existing:Destroy() end
-	closeUnflowPanels()
-
-	local sg = inst("ScreenGui", {
-		Name = randomName(), ResetOnSpawn = false,
-		IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-		DisplayOrder = 999,
-	}, guiParent)
-	getgenv().UnflowUIGui = sg
-
-	local liveConns = {}
-	local function bind(signal, fn)
-		local c = signal:Connect(fn); table.insert(liveConns, c); return c
-	end
-
-	local tornDown = false
-	local function teardown()
-		if tornDown then return end
-		tornDown = true
-		closeUnflowPanels()
-		for _, c in ipairs(liveConns) do pcall(function() c:Disconnect() end) end
-		table.clear(liveConns)
-	end
-	sg.Destroying:Connect(teardown)
-
-	-- ============== window frame ==============
-	local win = frame(sg, {
-		name = "Win", colorKey = "bg",
-		size = UDim2.new(0, WIN_W, 0, WIN_H),
-		pos = UDim2.new(0.5, 0, 0.5, 0), anchor = Vector2.new(0.5, 0.5),
-		z = 2,
-	})
-	win.Active = true
-	brd(win, "border", 1); rnd(win, 10)
-
-	local outerGlow = frame(win, {
-		name = "Glow", colorKey = "white", trans = 0.93,
-		size = UDim2.new(1, 10, 1, 10), pos = UDim2.new(0, -5, 0, -5), z = 1,
-	})
-	rnd(outerGlow, 14)
-
-	-- titlebar
-	local titlebar = frame(win, {
-		name = "Titlebar", colorKey = "bg", size = UDim2.new(1, 0, 0, 38), z = 5,
-	})
-	rnd(titlebar, 10)
-	frame(titlebar, { name = "Div", colorKey = "border", size = UDim2.new(1, 0, 0, 1), pos = UDim2.new(0, 0, 1, -1), z = 6 })
-
-	local titleLbl = lbl(titlebar, {
-		text = TITLE, font = Enum.Font.GothamBold, size = 16, colorKey = "white",
-		sz = UDim2.new(0, 200, 1, 0), pos = UDim2.new(0, 16, 0, 0), z = 6,
-	})
-	if config.Subtitle then
-		lbl(titlebar, {
-			text = config.Subtitle, font = Enum.Font.Gotham, size = 12, colorKey = "muted",
-			sz = UDim2.new(0, 120, 1, 0), pos = UDim2.new(0, 16 + (#TITLE * 9) + 10, 0, 0), z = 6,
+	if opts.Text and tostring(opts.Text) ~= "" then
+		Util.text(panel, tostring(opts.Text), "body", "text_secondary", {
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			TextWrapped = true,
+			LayoutOrder = 2,
 		})
 	end
+	if type(opts.Build) == "function" then
+		local content = Util.frame(panel, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3 })
+		Util.safe("Dialog", opts.Build, content, maid)
+	end
 
-	-- controls right
-	local ctrlFrame = frame(titlebar, {
-		name = "Ctrls", colorKey = "bg", trans = 1,
-		size = UDim2.new(0, 80, 0, 30),
-		pos = UDim2.new(1, -8, 0.5, 0), anchor = Vector2.new(1, 0.5), z = 6,
-	})
-	inst("UIListLayout", {
-		FillDirection = Enum.FillDirection.Horizontal,
-		HorizontalAlignment = Enum.HorizontalAlignment.Right,
-		VerticalAlignment = Enum.VerticalAlignment.Center,
-		SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6),
-	}, ctrlFrame)
-
-	local function makeCtrlBtn(iconName, name, isClose)
-		local b = btn(ctrlFrame, {
-			name = name, colorKey = "raised", trans = 1,
-			sz = UDim2.new(0, 28, 0, 28), z = 7,
-		})
-		rnd(b, 6)
-		local ic
-		if lucide and getLucide(iconName, 16) ~= "" then
-			ic = img(b, {
-				img = getLucide(iconName, 16), colorKey = "sub",
-				sz = UDim2.new(0, 16, 0, 16), pos = UDim2.new(0.5, 0, 0.5, 0),
-				anchor = Vector2.new(0.5, 0.5), z = 8,
-			})
-		else
-			ic = lbl(b, {
-				text = isClose and "X" or (iconName == "minus" and "-" or "?"),
-				font = Enum.Font.GothamBold, size = 14, colorKey = "sub",
-				sz = UDim2.fromScale(1, 1), xa = Enum.TextXAlignment.Center, z = 8,
-			})
-		end
-		local fadeProp = ic:IsA("ImageLabel") and "ImageColor3" or "TextColor3"
-		b.MouseEnter:Connect(function()
-			tw(b, { BackgroundTransparency = 0, BackgroundColor3 = isClose and Color3.fromRGB(220, 60, 60) or K.border }, 0.1):Play()
-			tw(ic, { [fadeProp] = K.white }, 0.1):Play()
+	local buttons = opts.Buttons
+	if type(buttons) ~= "table" or #buttons == 0 then
+		buttons = { { Text = "OK", Style = "Primary" } }
+	end
+	local footer = Util.frame(panel, { Size = UDim2.new(1, 0, 0, 28), LayoutOrder = 4 })
+	Util.list(footer, "H", 8, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center)
+	for i, b in ipairs(buttons) do
+		local btn = Util.button(footer, { Text = tostring(b.Text or "OK"), Style = b.Style or "Default" }, maid)
+		btn.Instance.LayoutOrder = i
+		maid:Connect(btn.Instance.Activated, function()
+			close()
+			Util.safe("Dialog", b.Callback)
 		end)
-		b.MouseLeave:Connect(function()
-			tw(b, { BackgroundTransparency = 1, BackgroundColor3 = K.raised }, 0.1):Play()
-			tw(ic, { [fadeProp] = K.sub }, 0.1):Play()
+	end
+
+	maid:Connect(Env.UserInputService.InputBegan, function(input)
+		if input.KeyCode == Enum.KeyCode.Escape then
+			close()
+		end
+	end)
+	return obj
+end
+
+function Dialog.closeAll()
+	for obj in pairs(Dialog.Open) do
+		obj.Close()
+	end
+end
+
+return Dialog
+end
+
+__modules["Elements/Base"] = function(...)
+local import = ...
+local Theme = import("Theme")
+local State = import("State")
+local Util = import("Util")
+local Maid = import("Maid")
+local Tooltip = import("Tooltip")
+
+local Base = {}
+
+local Element = {}
+Element.__index = Element
+
+local tagColors = {
+	locked = "green",
+	beta = "blue",
+	new = "purple",
+	experimental = "amber",
+	premium = "gold",
+}
+
+function Base.pill(parent, text, token, order)
+	local p = Util.new("Frame", {
+		Size = UDim2.fromOffset(0, 18),
+		AutomaticSize = Enum.AutomaticSize.X,
+		BackgroundTransparency = 0.86,
+		Theme = { BackgroundColor3 = token },
+		LayoutOrder = order or 0,
+		Parent = parent,
+	})
+	Util.corner(p, Theme.Sizes.radius_pill)
+	local s = Util.stroke(p, token)
+	s.Transparency = 0.6
+	Util.pad(p, 0, 7, 0, 7)
+	local label = Util.text(p, tostring(text), "label", token, {
+		Size = UDim2.new(0, 0, 1, 0),
+		AutomaticSize = Enum.AutomaticSize.X,
+	})
+	return p, label
+end
+
+function Base.resolveColor(c, fallback)
+	if typeof(c) == "Color3" then
+		return nil, c
+	end
+	if type(c) == "string" then
+		local lower = string.lower(c)
+		if Theme.Defaults[lower] then
+			return lower, nil
+		end
+		local hex = Util.fromHex(c)
+		if hex then
+			return nil, hex
+		end
+	end
+	return fallback, nil
+end
+
+function Base.paint(inst, prop, color, fallback)
+	local token, c3 = Base.resolveColor(color, fallback)
+	if token then
+		Theme.bind(inst, prop, token)
+	else
+		Theme.unbind(inst, prop)
+		inst[prop] = c3
+	end
+end
+
+local function truthy(v)
+	if type(v) == "table" then
+		return next(v) ~= nil
+	end
+	return v ~= nil and v ~= false and v ~= 0 and v ~= ""
+end
+
+function Base.create(section, opts, kind, layout)
+	opts = opts or {}
+	local maid = Maid.new()
+	local self = setmetatable({
+		Kind = kind,
+		Options = opts,
+		Maid = maid,
+		Value = opts.Default,
+		Disabled = opts.Disabled == true,
+		ParentDisabled = false,
+		Visible = opts.Visible ~= false,
+		Changed = Util.signal(),
+		Section = section,
+		Children = {},
+		Flag = opts.Flag,
+		Title = tostring(opts.Title or opts.Name or ""),
+	}, Element)
+
+	local row = Util.new("CanvasGroup", {
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		Theme = { BackgroundColor3 = "item_hover" },
+		Visible = self.Visible,
+		LayoutOrder = section:NextOrder(),
+		Parent = section.Container,
+	})
+	maid:Give(row)
+	self.Row = row
+	self.Hairline = Util.frame(row, {
+		Size = UDim2.new(1, 0, 0, 1),
+		BackgroundTransparency = 0,
+		Theme = { BackgroundColor3 = "border_faint" },
+		ZIndex = 2,
+	})
+	local indent = 0
+	if type(opts.Parent) == "table" and opts.Parent.Row then
+		indent = Theme.Sizes.indent
+		local guide = Util.frame(row, {
+			Size = UDim2.new(0, 1, 1, -16),
+			Position = UDim2.fromOffset(Theme.Sizes.row_pad_x + 6, 8),
+			BackgroundTransparency = 0,
+			Theme = { BackgroundColor3 = "border" },
+		})
+		guide.Name = "Guide"
+	end
+	local inner = Util.frame(row, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y })
+	self.Inner = inner
+	Util.pad(inner, Theme.Sizes.row_pad_y, Theme.Sizes.row_pad_x, Theme.Sizes.row_pad_y, Theme.Sizes.row_pad_x + indent)
+
+	local textBlock = Util.frame(inner, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1 })
+	Util.list(textBlock, "V", 3)
+	self.TextBlock = textBlock
+	local titleLine = Util.frame(textBlock, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1 })
+	Util.list(titleLine, "H", 6, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+	self.TitleLine = titleLine
+	self.TitleLabel = Util.text(titleLine, self.Title, "semibold", "text", { LayoutOrder = 1, TextWrapped = false })
+	self.TitleLabel.Visible = self.Title ~= ""
+	if opts.Tag then
+		local tagText = type(opts.Tag) == "table" and (opts.Tag.Text or opts.Tag[1]) or opts.Tag
+		local tagColor = type(opts.Tag) == "table" and (opts.Tag.Color or opts.Tag[2]) or tagColors[string.lower(tostring(tagText))] or "blue"
+		local token = Base.resolveColor(tagColor, "blue")
+		Base.pill(titleLine, tagText, token or "blue", 2)
+	end
+	self.DescLabel = Util.text(textBlock, tostring(opts.Description or ""), "secondary", "text_muted", {
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		TextWrapped = true,
+		LayoutOrder = 2,
+	})
+	self.DescLabel.Visible = opts.Description ~= nil and tostring(opts.Description) ~= ""
+	textBlock.Visible = self.TitleLabel.Visible or self.DescLabel.Visible or opts.Tag ~= nil
+
+	if layout == "stack" then
+		Util.list(inner, "V", 10)
+		self.Body = Util.frame(inner, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2 })
+	else
+		Util.list(inner, "H", 12, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+		self.Control = Util.frame(inner, { Size = UDim2.fromOffset(0, 0), AutomaticSize = Enum.AutomaticSize.XY, LayoutOrder = 2 })
+		local function fit()
+			local w = self.Control.AbsoluteSize.X
+			textBlock.Size = UDim2.new(1, -(w + 12), 0, 0)
+		end
+		maid:Connect(self.Control:GetPropertyChangedSignal("AbsoluteSize"), fit)
+		task.defer(fit)
+	end
+
+	if opts.Tooltip then
+		Tooltip.attach(row, opts.Tooltip, maid)
+	end
+	if self.Flag then
+		State.Flags[self.Flag] = self.Value
+		State.FlagObjects[self.Flag] = self
+	end
+	if type(opts.Parent) == "table" and opts.Parent.Changed then
+		local parent = opts.Parent
+		table.insert(parent.Children, self)
+		maid:Give(parent.Changed:Connect(function()
+			self:_RefreshParent()
+		end))
+		task.defer(function()
+			self:_RefreshParent()
 		end)
-		return b
 	end
+	local window = section.Tab and section.Tab.Window
+	if window and window._IndexElement then
+		window:_IndexElement(self)
+	end
+	return self
+end
 
-	local minBtn = makeCtrlBtn("minus", "Min", false); minBtn.LayoutOrder = 1
-	local closeBtn = makeCtrlBtn("x", "Close", true); closeBtn.LayoutOrder = 2
+function Element:Enabled()
+	return not self.Disabled and not self.ParentDisabled and not State.Destroyed
+end
 
-	-- drag title
-	local dragging, ds, ws
-	titlebar.InputBegan:Connect(function(inp)
-		if inp.UserInputType == MOUSE1 or inp.UserInputType == TOUCH then
-			if dragging then return end
-			dragging = true; ds = inp.Position; ws = win.Position
-			trackDrag(function(m)
-				local d = m.Position - ds
-				win.Position = UDim2.new(ws.X.Scale, ws.X.Offset + d.X, ws.Y.Scale, ws.Y.Offset + d.Y)
-			end, function() dragging = false end)
+function Element:_RefreshParent()
+	local parent = self.Options.Parent
+	if type(parent) ~= "table" then
+		return
+	end
+	local active = truthy(parent.Value) and parent:Enabled()
+	self.ParentDisabled = not active
+	self:_RefreshState()
+end
+
+function Element:_RefreshState()
+	if not self.Row or not self.Row.Parent then
+		return
+	end
+	local off = self.Disabled or self.ParentDisabled
+	Util.tween(self.Row, { GroupTransparency = off and 0.6 or 0 })
+	for _, part in pairs({ control = self.Control, body = self.Body }) do
+		pcall(function()
+			part.Interactable = not off
+		end)
+	end
+	for _, child in ipairs(self.Children) do
+		child:_RefreshParent()
+	end
+end
+
+function Element:Get()
+	return self.Value
+end
+
+function Element:_Commit(value, silent)
+	self.Value = value
+	if self.Flag then
+		State.Flags[self.Flag] = value
+	end
+	if self.Render then
+		Util.safe(self.Title ~= "" and self.Title or self.Kind, self.Render, self, value)
+	end
+	for _, child in ipairs(self.Children) do
+		child:_RefreshParent()
+	end
+	if not silent then
+		if self.Options.Callback then
+			Util.safe(self.Title ~= "" and self.Title or self.Kind, self.Options.Callback, value)
+		end
+		self.Changed:Fire(value)
+	end
+end
+
+function Element:Set(value, silent)
+	if self.Normalize then
+		local ok, v = Util.safe(self.Kind, self.Normalize, self, value)
+		if not ok then
+			return self
+		end
+		value = v
+	end
+	self:_Commit(value, silent)
+	return self
+end
+
+function Element:OnChanged(callback)
+	return self.Changed:Connect(callback)
+end
+
+function Element:SetDisabled(b)
+	self.Disabled = b == true
+	self:_RefreshState()
+	return self
+end
+
+function Element:SetVisible(b)
+	self.Visible = b ~= false
+	if self.Row then
+		self.Row.Visible = self.Visible
+	end
+	if self.Section and self.Section.Relayout then
+		self.Section:Relayout()
+	end
+	return self
+end
+
+function Element:SetTitle(text)
+	self.Title = tostring(text or "")
+	self.TitleLabel.Text = self.Title
+	self.TitleLabel.Visible = self.Title ~= ""
+	self.TextBlock.Visible = self.TitleLabel.Visible or self.DescLabel.Visible
+	return self
+end
+
+function Element:SetDescription(text)
+	text = tostring(text or "")
+	self.DescLabel.Text = text
+	self.DescLabel.Visible = text ~= ""
+	self.TextBlock.Visible = self.TitleLabel.Visible or self.DescLabel.Visible
+	return self
+end
+
+function Element:Flash()
+	if not self.Row then
+		return
+	end
+	self.Row.BackgroundTransparency = 0
+	task.delay(0.35, function()
+		if self.Row and self.Row.Parent then
+			Util.tween(self.Row, { BackgroundTransparency = 1 }, 0.6)
 		end
 	end)
+end
 
-	-- body
-	local body = frame(win, {
-		name = "Body", colorKey = "bg",
-		size = UDim2.new(1, 0, 1, -38), pos = UDim2.new(0, 0, 0, 38), z = 4, clip = true,
+function Element:Destroy()
+	if self.Destroyed then
+		return
+	end
+	self.Destroyed = true
+	if self.Flag and State.FlagObjects[self.Flag] == self then
+		State.FlagObjects[self.Flag] = nil
+		State.Flags[self.Flag] = nil
+	end
+	local window = self.Section and self.Section.Tab and self.Section.Tab.Window
+	if window and window._UnindexElement then
+		window:_UnindexElement(self)
+	end
+	self.Changed:Destroy()
+	self.Maid:Cleanup()
+	if self.Section and self.Section.Relayout then
+		self.Section:Relayout()
+	end
+end
+
+Base.Element = Element
+Base.truthy = truthy
+
+return Base
+end
+
+__modules["Elements/Button"] = function(...)
+local import = ...
+local Util = import("Util")
+local Base = import("Elements/Base")
+
+local function new(section, opts)
+	opts = opts or {}
+	local self = Base.create(section, opts, "Button", "inline")
+	local label = opts.ButtonText or opts.Title or "Run"
+	if not opts.ButtonText then
+		self.TitleLabel.Visible = false
+		self.TextBlock.Visible = self.DescLabel.Visible
+	end
+	local btn = Util.button(self.Control, { Text = label, Style = opts.Style or "Default", Icon = opts.Icon }, self.Maid)
+	self.Button = btn
+	if self.Flag then
+		import("State").FlagObjects[self.Flag] = nil
+		import("State").Flags[self.Flag] = nil
+		self.Flag = nil
+	end
+	function self:Normalize(v)
+		return v
+	end
+	function self:SetButtonText(text)
+		btn.SetText(text)
+	end
+	function self:Fire()
+		if not self:Enabled() then
+			return
+		end
+		if opts.Callback then
+			Util.safe(label, opts.Callback)
+		end
+		self.Changed:Fire()
+	end
+	self.Maid:Connect(btn.Instance.Activated, function()
+		self:Fire()
+	end)
+	return self
+end
+
+return { new = new }
+end
+
+__modules["Elements/ColorPicker"] = function(...)
+local import = ...
+local Theme = import("Theme")
+local Util = import("Util")
+local Popup = import("Popup")
+local Base = import("Elements/Base")
+
+local PAD, SQ_W, SQ_H, BAR_H = 10, 212, 140, 10
+
+local function new(section, opts)
+	opts = opts or {}
+	local hasAlpha = opts.Transparency ~= nil
+	local self = Base.create(section, opts, "ColorPicker", "inline")
+	self.Transparency = math.clamp(tonumber(opts.Transparency) or 0, 0, 1)
+
+	local swatchButton = Util.new("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		Size = UDim2.fromOffset(40, 22),
+		Theme = { BackgroundColor3 = "button_bg" },
+		Parent = self.Control,
 	})
-	rnd(body, 10)
-
-	-- sidebar
-	local sidebar = frame(body, {
-		name = "Sidebar", colorKey = "surface",
-		size = UDim2.new(0, SIDE_W, 1, -8), pos = UDim2.new(0, 4, 0, 4), z = 5,
+	Util.corner(swatchButton, Theme.Sizes.radius_pill)
+	Util.stroke(swatchButton, "button_border")
+	local swatch = Util.new("Frame", {
+		Size = UDim2.new(1, -6, 1, -6),
+		Position = UDim2.fromOffset(3, 3),
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		Parent = swatchButton,
 	})
-	rnd(sidebar, 8)
-	local sidebarScroll = inst("ScrollingFrame", {
-		Name = "SideScroll", Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, BorderSizePixel = 0,
-		ScrollBarThickness = 0, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
-		ZIndex = 6,
-	}, sidebar)
-	inst("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, sidebarScroll)
-	pad(sidebarScroll, 6, 6, 8, 8)
+	Util.corner(swatch, 4)
 
-	-- content area
-	local contentX = SIDE_W + 12
-	local contentArea = frame(body, {
-		name = "Content", colorKey = "surface",
-		size = UDim2.new(1, -contentX - 4, 1, -8), pos = UDim2.new(0, contentX, 0, 4), z = 5, clip = true,
-	})
-	rnd(contentArea, 8)
+	local listeners = {}
 
-	-- close logic
-	closeBtn.MouseButton1Click:Connect(function()
-		teardown()
-		local s = Instance.new("UIScale"); s.Scale = 1; s.Parent = win
-		tw(s, { Scale = 0 }, 0.25, Enum.EasingStyle.Back, Enum.EasingDirection.In):Play()
-		tw(outerGlow, { BackgroundTransparency = 1 }, 0.15):Play()
-		task.delay(0.3, function() sg:Destroy() end)
-	end)
-
-	-- minimize
-	local minimized = false
-	local winRestoreSize, winRestorePos = win.Size, win.Position
-	local function doMinimize()
-		if minimized then return end
-		minimized = true
-		winRestoreSize = win.Size; winRestorePos = win.Position
-		body.Visible = false
-		tw(win, { Size = UDim2.new(0, WIN_W, 0, 38) }, 0.2):Play()
-	end
-	local function doRestore()
-		if not minimized then return end
-		minimized = false
-		tw(win, { Size = winRestoreSize }, 0.2):Play()
-		task.delay(0.2, function() body.Visible = true end)
-	end
-	minBtn.MouseButton1Click:Connect(function()
-		if minimized then doRestore() else doMinimize() end
-	end)
-
-	-- toggle key
-	local toggleKey = config.ToggleKey or Enum.KeyCode.RightShift
-	if getgenv().UnflowUIToggleConn then pcall(function() getgenv().UnflowUIToggleConn:Disconnect() end) end
-	getgenv().UnflowUIToggleConn = bind(UIS.InputBegan, function(inp)
-		if toggleKey and inp.KeyCode == toggleKey and not UIS:GetFocusedTextBox() then
-			if minimized then doRestore() else doMinimize() end
+	function self:Normalize(v)
+		if typeof(v) == "Color3" then
+			return v
 		end
-	end)
-
-	-- ============== tabs ==============
-	local navBtns, tabs = {}, {}
-	local activePage
-	local function setNav(name)
-		activePage = name
-		for _, closer in ipairs(allClosers) do pcall(closer) end
-		for n, nb in pairs(navBtns) do
-			local active = n == name
-			nb.lbl.Font = active and Enum.Font.GothamBold or Enum.Font.GothamMedium
-			tw(nb.lbl, { TextColor3 = active and K.white or K.sub }, 0.15):Play()
-			if nb.icon then tw(nb.icon, { ImageColor3 = active and K.white or K.sub }, 0.15):Play() end
-			tw(nb.bg, { BackgroundTransparency = active and 0.92 or 1 }, 0.15):Play()
-			tw(nb.accent, { BackgroundTransparency = active and 0 or 1 }, 0.15):Play()
+		if type(v) == "string" then
+			return Util.fromHex(v) or self.Value or Color3.new(1, 1, 1)
 		end
-		for n, t in pairs(tabs) do t.content.Visible = (n == name) end
+		if type(v) == "table" then
+			if v.Transparency ~= nil then
+				self.Transparency = math.clamp(tonumber(v.Transparency) or 0, 0, 1)
+			end
+			return Util.fromHex(v.Color or v.Hex or v[1]) or self.Value or Color3.new(1, 1, 1)
+		end
+		return self.Value or Color3.new(1, 1, 1)
+	end
+	function self:Render(v)
+		swatch.BackgroundColor3 = v
+		swatch.BackgroundTransparency = hasAlpha and self.Transparency or 0
+		for _, f in ipairs(listeners) do
+			f(v)
+		end
+	end
+	function self:SetTransparency(t, silent)
+		self.Transparency = math.clamp(tonumber(t) or 0, 0, 1)
+		self:Set(self.Value, silent)
+		return self
+	end
+	function self:GetTransparency()
+		return self.Transparency
+	end
+	function self:Serialize()
+		if hasAlpha then
+			return { Color = Util.hex(self.Value), Transparency = self.Transparency }
+		end
+		return Util.hex(self.Value)
+	end
+	function self:Deserialize(v)
+		self:Set(v)
 	end
 
-	local Window = { Gui = sg, _tabs = tabs }
-	local tabCount = 0
-
-	function Window:AddTab(tabName, iconName)
-		tabCount = tabCount + 1
-		local tabKey = tabName
-
-		local tabContent = frame(contentArea, {
-			name = "Tab_" .. tabName, trans = 1, size = UDim2.fromScale(1, 1), z = 5,
-		})
-		tabContent.Visible = false
-
-		lbl(tabContent, {
-			text = tabName, font = Enum.Font.GothamBold, size = 15, colorKey = "white",
-			sz = UDim2.new(1, -24, 0, 20), pos = UDim2.new(0, 14, 0, 10), z = 6,
-		})
-		frame(tabContent, { name = "HDiv", colorKey = "border", size = UDim2.new(1, -20, 0, 1), pos = UDim2.new(0, 10, 0, 36), z = 6 })
-
-		local scroll = inst("ScrollingFrame", {
-			Name = "Scroll", Size = UDim2.new(1, 0, 1, -42), Position = UDim2.new(0, 0, 0, 42),
-			BackgroundTransparency = 1, BorderSizePixel = 0,
-			ScrollBarThickness = 2, ScrollBarImageColor3 = K.border,
-			CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ZIndex = 6,
-		}, tabContent)
-		registerThemeProp(scroll, "ScrollBarImageColor3", "border")
-		pad(scroll, 14, 14, 8, 14)
-		inst("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, scroll)
-
-		-- sidebar nav button
-		local nb = frame(sidebarScroll, { name = "NB_" .. tabName, colorKey = "white", trans = 1, size = UDim2.new(1, 0, 0, 34), z = 6 })
-		nb.LayoutOrder = tabCount
-		rnd(nb, 6)
-		local accent = frame(nb, {
-			colorKey = "white", trans = 1,
-			size = UDim2.new(0, 3, 0, 16), pos = UDim2.new(0, 0, 0.5, 0), anchor = Vector2.new(0, 0.5), z = 8,
-		})
-		rnd(accent, 99)
-		local nIcon
-		local textPad = 12
-		if iconName and lucide and getLucide(iconName, 16) ~= "" then
-			nIcon = img(nb, {
-				img = getLucide(iconName, 16), colorKey = "sub",
-				sz = UDim2.new(0, 16, 0, 16), pos = UDim2.new(0, 10, 0.5, 0), anchor = Vector2.new(0, 0.5), z = 7,
-			})
-			textPad = 32
+	local function open()
+		if not self:Enabled() then
+			return
 		end
-		local nLbl = lbl(nb, {
-			text = tabName, font = Enum.Font.GothamMedium, size = 13, colorKey = "sub",
-			sz = UDim2.new(1, -textPad - 6, 1, 0), pos = UDim2.new(0, textPad, 0, 0), z = 7,
-		})
-		nLbl.TextTruncate = Enum.TextTruncate.AtEnd
-		local tbb = inst("TextButton", {
-			BackgroundTransparency = 1, Text = "",
-			Size = UDim2.fromScale(1, 1), ZIndex = 9, AutoButtonColor = false,
-		}, nb)
-		tbb.MouseButton1Click:Connect(function() setNav(tabKey) end)
-		navBtns[tabKey] = { bg = nb, accent = accent, lbl = nLbl, icon = nIcon }
-		tabs[tabKey] = { content = tabContent, scroll = scroll }
-		if tabCount == 1 then task.defer(function() setNav(tabKey) end) end
-
-		local Tab = {}
-		local rowCounter = 0
-
-		local function makeRow(title, subtitle, iconName, risky, beta)
-			rowCounter = rowCounter + 1
-			local accentColor = risky and RISKY or beta and BETA or nil
-			local rowH = subtitle and 50 or 36
-			local r = frame(scroll, {
-				name = "Row_" .. title, colorKey = "raised", size = UDim2.new(1, 0, 0, rowH), z = 7,
+		if Popup.Current and Popup.Current.anchor == swatchButton then
+			Popup.close()
+			return
+		end
+		local height = PAD + SQ_H + 8 + BAR_H + (hasAlpha and (8 + BAR_H) or 0) + 10 + 28 + PAD
+		Popup.open(swatchButton, SQ_W + PAD * 2, height, function(panel, maid)
+			local h, s, v = self.Value:ToHSV()
+			local square = Util.new("TextButton", {
+				Text = "",
+				AutoButtonColor = false,
+				Size = UDim2.fromOffset(SQ_W, SQ_H),
+				Position = UDim2.fromOffset(PAD, PAD),
+				BackgroundColor3 = Color3.fromHSV(h, 1, 1),
+				Parent = panel,
 			})
-			r.LayoutOrder = rowCounter
-			rnd(r, 6)
-			local textX = ROW_PAD
-			if iconName and lucide and getLucide(iconName, 18) ~= "" then
-				img(r, {
-					img = getLucide(iconName, 18),
-					color = accentColor, colorKey = not accentColor and "text" or nil,
-					sz = UDim2.new(0, 18, 0, 18), pos = UDim2.new(0, ROW_PAD, 0.5, 0), anchor = Vector2.new(0, 0.5), z = 8,
+			Util.corner(square, 6)
+			local white = Util.new("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), Parent = square })
+			Util.corner(white, 6)
+			Util.new("UIGradient", { Transparency = NumberSequence.new(0, 1), Parent = white })
+			local black = Util.new("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), Parent = square })
+			Util.corner(black, 6)
+			Util.new("UIGradient", { Rotation = 90, Transparency = NumberSequence.new(1, 0), Parent = black })
+			local cursor = Util.new("Frame", {
+				Size = UDim2.fromOffset(10, 10),
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				BackgroundTransparency = 1,
+				ZIndex = 3,
+				Parent = square,
+			})
+			Util.corner(cursor, 5)
+			local cs = Util.new("UIStroke", { Color = Color3.new(1, 1, 1), Thickness = 2, Parent = cursor })
+			cs.Name = "Ring"
+
+			local y = PAD + SQ_H + 8
+			local hue = Util.new("TextButton", {
+				Text = "",
+				AutoButtonColor = false,
+				Size = UDim2.fromOffset(SQ_W, BAR_H),
+				Position = UDim2.fromOffset(PAD, y),
+				BackgroundColor3 = Color3.new(1, 1, 1),
+				Parent = panel,
+			})
+			Util.corner(hue, 5)
+			local keys = {}
+			for i = 0, 6 do
+				table.insert(keys, ColorSequenceKeypoint.new(i / 6, Color3.fromHSV((i / 6) % 1, 1, 1)))
+			end
+			Util.new("UIGradient", { Color = ColorSequence.new(keys), Parent = hue })
+			local hueCursor = Util.new("Frame", {
+				Size = UDim2.fromOffset(4, BAR_H + 4),
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = UDim2.fromScale(h, 0.5),
+				BackgroundColor3 = Color3.new(1, 1, 1),
+				Parent = hue,
+			})
+			Util.corner(hueCursor, 2)
+
+			local alphaBar, alphaCursor, alphaGradient
+			if hasAlpha then
+				y = y + BAR_H + 8
+				alphaBar = Util.new("TextButton", {
+					Text = "",
+					AutoButtonColor = false,
+					Size = UDim2.fromOffset(SQ_W, BAR_H),
+					Position = UDim2.fromOffset(PAD, y),
+					BackgroundColor3 = self.Value,
+					Parent = panel,
 				})
-				textX = ROW_PAD + 26
-			end
-			lbl(r, {
-				name = "Title", text = title, font = Enum.Font.GothamMedium, size = 13,
-				color = accentColor, colorKey = not accentColor and "text" or nil,
-				sz = UDim2.new(0.6, 0, 0, 18),
-				pos = UDim2.new(0, textX, 0, subtitle and 8 or 9), z = 8,
-			}).TextTruncate = Enum.TextTruncate.AtEnd
-			if subtitle then
-				lbl(r, {
-					name = "Sub", text = subtitle, font = Enum.Font.Gotham, size = 11, colorKey = "muted",
-					sz = UDim2.new(0.6, 0, 0, 14), pos = UDim2.new(0, textX, 0, 26), z = 8,
+				Util.corner(alphaBar, 5)
+				Util.stroke(alphaBar, "border")
+				alphaGradient = Util.new("UIGradient", { Transparency = NumberSequence.new(0, 1), Parent = alphaBar })
+				alphaCursor = Util.new("Frame", {
+					Size = UDim2.fromOffset(4, BAR_H + 4),
+					AnchorPoint = Vector2.new(0.5, 0.5),
+					Position = UDim2.fromScale(self.Transparency, 0.5),
+					BackgroundColor3 = Color3.new(1, 1, 1),
+					Parent = alphaBar,
 				})
+				Util.corner(alphaCursor, 2)
 			end
-			r:SetAttribute("TextX", textX)
-			return r
-		end
-
-		function Tab:AddToggle(opts)
-			opts = opts or {}
-			local r = makeRow(opts.Title or "Toggle", opts.Subtitle, opts.Icon, opts.Risky, opts.Beta)
-			local tog = makeToggle(r, opts.Default == true)
-			tog.frame.Position = UDim2.new(1, -ROW_PAD, 0.5, 0)
-			tog.frame.AnchorPoint = Vector2.new(1, 0.5)
-			tog.frame.ZIndex = 9
-			if opts.Callback then tog.changed:Connect(function(v) safeCall(opts.Callback, v) end) end
-			if opts.Default then safeCall(opts.Callback, true) end
-			return {
-				Set = function(_, v) tog:set(v) end,
-				Get = function() return tog:get() end,
-				Changed = tog.changed,
-			}
-		end
-
-		function Tab:AddSlider(opts)
-			opts = opts or {}
-			local r = frame(scroll, {
-				name = "SlRow", colorKey = "raised", size = UDim2.new(1, 0, 0, 56), z = 7,
+			y = y + BAR_H + 10
+			local hexBox = Util.new("Frame", {
+				Size = UDim2.fromOffset(SQ_W - 40, 28),
+				Position = UDim2.fromOffset(PAD, y),
+				Theme = { BackgroundColor3 = "button_bg" },
+				Parent = panel,
 			})
-			rowCounter = rowCounter + 1; r.LayoutOrder = rowCounter
-			rnd(r, 6)
-			local textX = ROW_PAD
-			if opts.Icon and lucide and getLucide(opts.Icon, 18) ~= "" then
-				img(r, {
-					img = getLucide(opts.Icon, 18), colorKey = "text",
-					sz = UDim2.new(0, 18, 0, 18), pos = UDim2.new(0, ROW_PAD, 0, 10), z = 8,
-				})
-				textX = ROW_PAD + 26
+			Util.corner(hexBox, Theme.Sizes.radius_control)
+			Util.stroke(hexBox, "button_border")
+			local hexInput = Util.new("TextBox", {
+				BackgroundTransparency = 1,
+				Size = UDim2.new(1, -16, 1, 0),
+				Position = UDim2.fromOffset(8, 0),
+				ClearTextOnFocus = false,
+				Text = Util.hex(self.Value),
+				TextXAlignment = Enum.TextXAlignment.Left,
+				TextStyle = "mono",
+				Theme = { TextColor3 = "text" },
+				Parent = hexBox,
+			})
+			local preview = Util.new("Frame", {
+				Size = UDim2.fromOffset(32, 28),
+				Position = UDim2.fromOffset(PAD + SQ_W - 32, y),
+				BackgroundColor3 = self.Value,
+				Parent = panel,
+			})
+			Util.corner(preview, Theme.Sizes.radius_control)
+			Util.stroke(preview, "button_border")
+
+			local function sync(c)
+				local hh, ss, vv = c:ToHSV()
+				if ss > 0 and vv > 0 then
+					h = hh
+				end
+				s, v = ss, vv
+				square.BackgroundColor3 = Color3.fromHSV(h, 1, 1)
+				cursor.Position = UDim2.fromScale(s, 1 - v)
+				hueCursor.Position = UDim2.fromScale(h, 0.5)
+				preview.BackgroundColor3 = c
+				if alphaBar then
+					alphaBar.BackgroundColor3 = c
+					alphaCursor.Position = UDim2.fromScale(self.Transparency, 0.5)
+					preview.BackgroundTransparency = self.Transparency
+				end
+				if not hexInput:IsFocused() then
+					hexInput.Text = Util.hex(c)
+				end
 			end
-			lbl(r, {
-				text = opts.Title or "Slider", font = Enum.Font.GothamMedium, size = 13, colorKey = "text",
-				sz = UDim2.new(1, -textX - 70, 0, 18), pos = UDim2.new(0, textX, 0, 8), z = 8,
-			}).TextTruncate = Enum.TextTruncate.AtEnd
-			local valLbl = lbl(r, {
-				text = tostring(opts.Default or opts.Min or 0), font = Enum.Font.GothamBold, size = 12, colorKey = "white",
-				sz = UDim2.new(0, 60, 0, 18), pos = UDim2.new(1, -ROW_PAD, 0, 8), anchor = Vector2.new(1, 0),
-				xa = Enum.TextXAlignment.Right, z = 9,
-			})
-			local sl = makeSlider(r, opts.Min or 0, opts.Max or 100, opts.Default or 0, opts.Decimals or 0)
-			sl.frame.Position = UDim2.new(0, ROW_PAD, 0, 30)
-			sl.frame.Size = UDim2.new(1, -ROW_PAD * 2, 0, sl.frame.Size.Y.Offset)
-			sl.frame.ZIndex = 8
-			local suffix = opts.Suffix or ""
-			sl.changed:Connect(function(v) valLbl.Text = tostring(v) .. suffix end)
-			if opts.Callback then sl.changed:Connect(function(v) safeCall(opts.Callback, v) end) end
-			return {
-				Set = function(_, v) sl.setValue(v) end,
-				Get = function() return sl.getValue() end,
-				Changed = sl.changed,
-			}
-		end
-
-		function Tab:AddDropdown(opts)
-			opts = opts or {}
-			local r = makeRow(opts.Title or "Dropdown", opts.Subtitle, opts.Icon, opts.Risky, opts.Beta)
-			local dd = makeDropdown(r, opts.Options or opts.List or { "Option 1" }, opts.Default or 1, function()
-				for _, closer in ipairs(allClosers) do pcall(closer) end
-			end)
-			dd.frame.Position = UDim2.new(1, -ROW_PAD, 0.5, 0)
-			dd.frame.AnchorPoint = Vector2.new(1, 0.5)
-			dd.frame.ZIndex = 10
-			table.insert(allClosers, dd.close)
-			if opts.Callback then dd.changed:Connect(function(v) safeCall(opts.Callback, v) end) end
-			return {
-				Set = function(_, v) dd.setValue(nil, v) end,
-				Get = function() return dd.getValue() end,
-				SetOptions = function(_, o) dd.setOptions(nil, o) end,
-				Changed = dd.changed,
-			}
-		end
-
-		function Tab:AddButton(opts)
-			opts = opts or {}
-			local r = makeRow(opts.Title or "Button", opts.Subtitle, opts.Icon, opts.Risky, opts.Beta)
-			local text = opts.Text or opts.ButtonText or "Run"
-			local bW = math.max(70, #text * 7 + 24)
-			local ab = btn(r, {
-				text = text, font = Enum.Font.GothamMedium, size = 12,
-				colorKey = "bg", tcKey = "white",
-				sz = UDim2.new(0, bW, 0, 26),
-				pos = UDim2.new(1, -ROW_PAD, 0.5, 0), anchor = Vector2.new(1, 0.5), z = 9,
-			})
-			rnd(ab, 6); brd(ab, "border", 1)
-			ab.MouseEnter:Connect(function() tw(ab, { BackgroundColor3 = K.border }, 0.1):Play() end)
-			ab.MouseLeave:Connect(function() tw(ab, { BackgroundColor3 = K.bg }, 0.1):Play() end)
-			ab.MouseButton1Click:Connect(function()
-				if opts.Callback then safeCall(opts.Callback) end
-				tw(ab, { BackgroundColor3 = K.white, TextColor3 = K.black }, 0.08):Play()
-				task.delay(0.16, function() tw(ab, { BackgroundColor3 = K.bg, TextColor3 = K.white }, 0.12):Play() end)
-			end)
-			return ab
-		end
-
-		function Tab:AddTextBox(opts)
-			opts = opts or {}
-			local r = makeRow(opts.Title or "Input", opts.Subtitle, opts.Icon)
-			local tb = makeTextBox(r, opts.Placeholder, opts.Default)
-			tb.frame.Position = UDim2.new(1, -ROW_PAD, 0.5, 0)
-			tb.frame.AnchorPoint = Vector2.new(1, 0.5)
-			tb.frame.ZIndex = 10
-			if opts.Callback then tb.changed:Connect(function(t, enter) safeCall(opts.Callback, t, enter) end) end
-			return {
-				Set = function(_, t) tb.setText(nil, t) end,
-				Get = function() return tb.getText() end,
-				Changed = tb.changed,
-			}
-		end
-
-		function Tab:AddColorPicker(opts)
-			opts = opts or {}
-			local r = makeRow(opts.Title or "Color", opts.Subtitle, opts.Icon)
-			local cp = makeColorPicker(r, opts.Default or Color3.new(1, 1, 1), function()
-				for _, closer in ipairs(allClosers) do pcall(closer) end
-			end)
-			cp.frame.Position = UDim2.new(1, -ROW_PAD, 0.5, 0)
-			cp.frame.AnchorPoint = Vector2.new(1, 0.5)
-			cp.frame.ZIndex = 10
-			table.insert(allClosers, cp.close)
-			if opts.Callback then cp.changed:Connect(function(c) safeCall(opts.Callback, c) end) end
-			return {
-				Set = function(_, c) cp.setValue(nil, c) end,
-				Get = function() return cp.getValue() end,
-				Changed = cp.changed,
-			}
-		end
-
-		function Tab:AddKeybind(opts)
-			opts = opts or {}
-			local currentKey = opts.Default or Enum.KeyCode.Unknown
-			local r = makeRow(opts.Title or "Keybind", opts.Subtitle, opts.Icon)
-			local changedEvent = Instance.new("BindableEvent")
-			local function keyLabel(k)
-				if k == Enum.KeyCode.Unknown then return "None" end
-				if k == Enum.UserInputType.MouseButton3 then return "Mouse3" end
-				return k.Name
-			end
-			local keyBtn = btn(r, {
-				text = keyLabel(currentKey), font = Enum.Font.GothamMedium, size = 12,
-				colorKey = "bg", tcKey = "sub",
-				sz = UDim2.new(0, 90, 0, 26),
-				pos = UDim2.new(1, -ROW_PAD, 0.5, 0), anchor = Vector2.new(1, 0.5), z = 10,
-			})
-			changedEvent.Parent = keyBtn
-			rnd(keyBtn, 6); brd(keyBtn, "border", 1)
-			local listening = false
-			keyBtn.MouseButton1Click:Connect(function()
-				listening = true; keyBtn.Text = "..."
-				tw(keyBtn, { BackgroundColor3 = K.border }, 0.1):Play()
-			end)
-			bind(UIS.InputBegan, function(inp)
-				if listening then
-					local middle = inp.UserInputType == Enum.UserInputType.MouseButton3
-					if inp.KeyCode ~= Enum.KeyCode.Unknown or middle then
-						if inp.KeyCode == Enum.KeyCode.Escape then currentKey = Enum.KeyCode.Unknown
-						elseif middle then currentKey = Enum.UserInputType.MouseButton3
-						else currentKey = inp.KeyCode end
-						keyBtn.Text = keyLabel(currentKey)
-						listening = false
-						tw(keyBtn, { BackgroundColor3 = K.bg }, 0.1):Play()
-						changedEvent:Fire(currentKey)
+			table.insert(listeners, sync)
+			maid:Give(function()
+				for i, f in ipairs(listeners) do
+					if f == sync then
+						table.remove(listeners, i)
+						break
 					end
-				elseif inp.KeyCode == currentKey and currentKey ~= Enum.KeyCode.Unknown and not UIS:GetFocusedTextBox() then
-					if opts.Callback then safeCall(opts.Callback) end
 				end
 			end)
-			return {
-				Set = function(_, k) currentKey = k; keyBtn.Text = keyLabel(k); changedEvent:Fire(k) end,
-				Get = function() return currentKey end,
-				Changed = changedEvent.Event,
-			}
-		end
+			sync(self.Value)
+			cursor.Position = UDim2.fromScale(s, 1 - v)
 
-		function Tab:AddLabel(text, iconName)
-			rowCounter = rowCounter + 1
-			local r = frame(scroll, { name = "LblRow", colorKey = "raised", size = UDim2.new(1, 0, 0, 30), z = 7 })
-			r.LayoutOrder = rowCounter; rnd(r, 6)
-			local textX = ROW_PAD
-			if iconName and lucide and getLucide(iconName, 16) ~= "" then
-				img(r, { img = getLucide(iconName, 16), colorKey = "sub",
-					sz = UDim2.new(0, 16, 0, 16), pos = UDim2.new(0, ROW_PAD, 0.5, 0), anchor = Vector2.new(0, 0.5), z = 8 })
-				textX = ROW_PAD + 24
+			local function apply()
+				self:Set(Color3.fromHSV(h, s, v))
 			end
-			local l = lbl(r, {
-				text = text or "", font = Enum.Font.Gotham, size = 12, colorKey = "sub",
-				sz = UDim2.new(1, -textX - ROW_PAD, 1, 0), pos = UDim2.new(0, textX, 0, 0), z = 8,
+			local function rel(gui, pos)
+				local p, sz = gui.AbsolutePosition, gui.AbsoluteSize
+				return math.clamp((pos.X - p.X) / math.max(sz.X, 1), 0, 1), math.clamp((pos.Y - p.Y) / math.max(sz.Y, 1), 0, 1)
+			end
+			Util.drag(square, maid, {
+				onStart = function(input)
+					local rx, ry = rel(square, Util.inputPos(input))
+					s, v = rx, 1 - ry
+					apply()
+				end,
+				onMove = function(pos)
+					local rx, ry = rel(square, pos)
+					s, v = rx, 1 - ry
+					apply()
+				end,
 			})
-			return {
-				Set = function(_, t) l.Text = t end,
-				Get = function() return l.Text end,
-			}
-		end
-
-		function Tab:AddSeparator()
-			rowCounter = rowCounter + 1
-			local r = frame(scroll, { name = "Sep", trans = 1, size = UDim2.new(1, 0, 0, 10), z = 7 })
-			r.LayoutOrder = rowCounter
-		end
-
-		return Tab
+			Util.drag(hue, maid, {
+				onStart = function(input)
+					h = rel(hue, Util.inputPos(input))
+					apply()
+				end,
+				onMove = function(pos)
+					h = rel(hue, pos)
+					apply()
+				end,
+			})
+			if alphaBar then
+				Util.drag(alphaBar, maid, {
+					onStart = function(input)
+						self:SetTransparency((rel(alphaBar, Util.inputPos(input))))
+					end,
+					onMove = function(pos)
+						self:SetTransparency((rel(alphaBar, pos)))
+					end,
+				})
+				alphaGradient.Name = "Alpha"
+			end
+			maid:Connect(hexInput.FocusLost, function()
+				local c = Util.fromHex(hexInput.Text)
+				if c then
+					self:Set(c)
+				else
+					hexInput.Text = Util.hex(self.Value)
+				end
+			end)
+		end)
 	end
+	self.Maid:Connect(swatchButton.Activated, open)
 
-	-- ============== notifications ==============
-	local notifContainer = frame(sg, {
-		name = "Notifs", trans = 1,
-		size = UDim2.new(0, 280, 1, 0), pos = UDim2.new(1, -296, 0, 0), z = 50,
-	})
-	inst("UIListLayout", {
-		FillDirection = Enum.FillDirection.Vertical,
-		HorizontalAlignment = Enum.HorizontalAlignment.Right,
-		VerticalAlignment = Enum.VerticalAlignment.Top,
-		SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8),
-	}, notifContainer)
-	pad(notifContainer, 0, 0, 24, 0)
-	local notifCount = 0
-
-	function Window:Notify(opts)
-		opts = opts or {}
-		local duration = opts.Duration or 3
-		local hasTitle = opts.Title and opts.Title ~= ""
-		local hasText = opts.Text and opts.Text ~= ""
-		if not hasTitle and not hasText then return end
-		local NOTIF_H = (hasTitle and hasText) and 64 or 44
-		notifCount = notifCount + 1
-
-		local nf = inst("Frame", {
-			Name = "NF_" .. notifCount, BackgroundTransparency = 1,
-			Size = UDim2.new(1, 0, 0, 0), ZIndex = 51, LayoutOrder = notifCount,
-		}, notifContainer)
-
-		local card = frame(nf, {
-			name = "Card", colorKey = "bg",
-			size = UDim2.new(1, 0, 0, NOTIF_H), z = 52, clip = true,
-		})
-		rnd(card, 10); brd(card, "borderHi", 1)
-		frame(card, { name = "Accent", colorKey = "white", size = UDim2.new(0, 3, 1, 0), z = 54 })
-
-		local txtX = 14
-		if opts.Icon and lucide and getLucide(opts.Icon, 18) ~= "" then
-			local iconBox = frame(card, {
-				colorKey = "raised", size = UDim2.new(0, 30, 0, 30),
-				pos = UDim2.new(0, 12, 0.5, 0), anchor = Vector2.new(0, 0.5), z = 54,
-			})
-			rnd(iconBox, 7)
-			img(iconBox, {
-				img = getLucide(opts.Icon, 18), colorKey = "white",
-				sz = UDim2.new(0, 16, 0, 16), pos = UDim2.new(0.5, 0, 0.5, 0), anchor = Vector2.new(0.5, 0.5), z = 55,
-			})
-			txtX = 52
-		end
-
-		if hasTitle and hasText then
-			lbl(card, {
-				text = opts.Title, font = Enum.Font.GothamBold, size = 13, colorKey = "text",
-				sz = UDim2.new(1, -txtX - 30, 0, 18), pos = UDim2.new(0, txtX, 0, 8), z = 53,
-			})
-			lbl(card, {
-				text = opts.Text, font = Enum.Font.GothamMedium, size = 11, colorKey = "muted",
-				sz = UDim2.new(1, -txtX - 30, 0, 28), pos = UDim2.new(0, txtX, 0, 28), z = 53, wrap = true,
-				ya = Enum.TextYAlignment.Top,
-			})
-		else
-			lbl(card, {
-				text = hasTitle and opts.Title or opts.Text, font = Enum.Font.GothamBold, size = 13, colorKey = "text",
-				sz = UDim2.new(1, -txtX - 30, 1, 0), pos = UDim2.new(0, txtX, 0, 0), z = 53, ya = Enum.TextYAlignment.Center,
-			})
-		end
-
-		local xBtn = btn(card, {
-			text = "x", font = Enum.Font.GothamBold, size = 14,
-			colorKey = "bg", tcKey = "sub", trans = 1,
-			sz = UDim2.new(0, 22, 0, 22), pos = UDim2.new(1, -26, 0, 4), z = 55,
-		})
-		xBtn.MouseEnter:Connect(function() tw(xBtn, { TextColor3 = K.text }, 0.08):Play() end)
-		xBtn.MouseLeave:Connect(function() tw(xBtn, { TextColor3 = K.sub }, 0.08):Play() end)
-
-		tw(nf, { Size = UDim2.new(1, 0, 0, NOTIF_H) }, 0.22):Play()
-		local dismissed = false
-		local function dismiss()
-			if dismissed then return end
-			dismissed = true
-			tw(nf, { Size = UDim2.new(1, 0, 0, 0) }, 0.18):Play()
-			task.delay(0.2, function() nf:Destroy() end)
-		end
-		xBtn.MouseButton1Click:Connect(dismiss)
-		task.delay(duration, dismiss)
+	self.Value = self:Normalize(opts.Default or Color3.new(1, 1, 1))
+	self:Render(self.Value)
+	if self.Flag then
+		self:_Commit(self.Value, true)
 	end
-
-	function Window:SetTheme(name) setTheme(name) end
-	function Window:GetTheme() return activeThemeName end
-	function Window:SetAccentColor(c) setAccentColor(c) end
-	function Window:Minimize() doMinimize() end
-	function Window:Restore() doRestore() end
-	function Window:Toggle() if minimized then doRestore() else doMinimize() end end
-	function Window:IsMinimized() return minimized end
-	function Window:SetToggleKey(k) toggleKey = k end
-	function Window:GetToggleKey() return toggleKey end
-	function Window:Destroy()
-		teardown()
-		local s = Instance.new("UIScale"); s.Scale = 1; s.Parent = win
-		tw(s, { Scale = 0 }, 0.25, Enum.EasingStyle.Back, Enum.EasingDirection.In):Play()
-		task.delay(0.3, function() sg:Destroy() end)
-	end
-
-	return Window
+	return self
 end
 
-return UnflowUI
+return { new = new }
+end
+
+__modules["Elements/Display"] = function(...)
+local import = ...
+local Theme = import("Theme")
+local Util = import("Util")
+local Icons = import("Icons")
+local Base = import("Elements/Base")
+
+local Display = {}
+
+function Display.progress(section, opts)
+	opts = opts or {}
+	local self = Base.create(section, opts, "Progress", "stack")
+	local value = Util.text(self.TitleLine, "0%", "mono_small", "text_secondary", { LayoutOrder = 5 })
+	self.TextBlock.Visible = true
+	local track = Util.new("Frame", {
+		Size = UDim2.new(1, 0, 0, 6),
+		Theme = { BackgroundColor3 = "toggle_off" },
+		Parent = self.Body,
+	})
+	Util.corner(track, 3)
+	local fill = Util.new("Frame", { Size = UDim2.fromScale(0, 1), Theme = { BackgroundColor3 = "toggle_on" }, Parent = track })
+	Util.corner(fill, 3)
+	local custom = nil
+	function self:Normalize(v)
+		return math.clamp(tonumber(v) or 0, 0, 1)
+	end
+	function self:Render(v)
+		Util.tween(fill, { Size = UDim2.fromScale(v, 1) })
+		value.Text = custom or (tostring(math.floor(v * 100 + 0.5)) .. "%")
+	end
+	function self:SetText(text)
+		custom = text and tostring(text) or nil
+		self:Render(self.Value)
+		return self
+	end
+	function self:SetColor(c)
+		Base.paint(fill, "BackgroundColor3", c, "toggle_on")
+		return self
+	end
+	if opts.Color then
+		self:SetColor(opts.Color)
+	end
+	self.Value = self:Normalize(opts.Default or opts.Value)
+	self:Render(self.Value)
+	return self
+end
+
+function Display.statStrip(section, opts)
+	opts = opts or {}
+	local self = Base.create(section, opts, "StatStrip", "stack")
+	local items = opts.Items or {}
+	local strip = Util.frame(self.Body, { Size = UDim2.new(1, 0, 0, 38) })
+	Util.list(strip, "H", 0)
+	local cells = {}
+	local function build()
+		for _, c in ipairs(cells) do
+			c.frame:Destroy()
+		end
+		cells = {}
+		local n = math.max(#items, 1)
+		for i, item in ipairs(items) do
+			local f = Util.frame(strip, { Size = UDim2.new(1 / n, 0, 1, 0), LayoutOrder = i })
+			Util.list(f, "V", 2)
+			Util.text(f, tostring(item.Label or item.Name or ""), "label", "text_muted", { LayoutOrder = 1 })
+			local v = Util.text(f, "-", "big", "text_strong", {
+				Size = UDim2.new(1, -8, 0, 22),
+				AutomaticSize = Enum.AutomaticSize.None,
+				TextTruncate = Enum.TextTruncate.AtEnd,
+				LayoutOrder = 2,
+			})
+			table.insert(cells, { frame = f, value = v, item = item })
+		end
+	end
+	local function refresh()
+		for _, c in ipairs(cells) do
+			local item = c.item
+			local val = item.Value
+			if type(item.Getter) == "function" then
+				local ok, r = pcall(item.Getter)
+				val = ok and r or "error"
+			end
+			if type(val) == "number" then
+				val = Util.fmt(val)
+			end
+			c.value.Text = val == nil and "-" or tostring(val)
+			if item.Color then
+				Base.paint(c.value, "TextColor3", item.Color, "text_strong")
+			end
+		end
+	end
+	build()
+	refresh()
+	self.Maid:Give(task.spawn(function()
+		while self.Row and self.Row.Parent do
+			task.wait(tonumber(opts.Interval) or 1)
+			refresh()
+		end
+	end))
+	function self:SetItems(list)
+		items = list or {}
+		build()
+		refresh()
+		return self
+	end
+	function self:Refresh()
+		refresh()
+		return self
+	end
+	self.Value = nil
+	return self
+end
+
+function Display.pillRow(section, opts)
+	opts = opts or {}
+	local self = Base.create(section, opts, "PillRow", "stack")
+	self.TextBlock.Visible = self.TitleLabel.Visible or self.DescLabel.Visible
+	local wrap = Util.frame(self.Body, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y })
+	local layout = Util.list(wrap, "H", 6, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+	pcall(function()
+		layout.Wraps = true
+	end)
+	function self:Normalize(v)
+		return type(v) == "table" and v or {}
+	end
+	function self:Render(list)
+		for _, c in ipairs(wrap:GetChildren()) do
+			if c:IsA("Frame") then
+				c:Destroy()
+			end
+		end
+		for i, item in ipairs(list) do
+			local text = type(item) == "table" and (item.Text or item[1]) or item
+			local color = type(item) == "table" and (item.Color or item[2]) or "gray"
+			local token, c3 = Base.resolveColor(color, "gray")
+			local pill = Base.pill(wrap, tostring(text), token or "gray", i)
+			if c3 then
+				Base.paint(pill, "BackgroundColor3", c3)
+				local s = pill:FindFirstChildOfClass("UIStroke")
+				if s then
+					Base.paint(s, "Color", c3)
+				end
+				local l = pill:FindFirstChildOfClass("TextLabel")
+				if l then
+					Base.paint(l, "TextColor3", c3)
+				end
+			end
+		end
+	end
+	self.Value = self:Normalize(opts.Items)
+	self:Render(self.Value)
+	return self
+end
+
+function Display.card(section, opts)
+	opts = opts or {}
+	local self = Base.create(section, { Title = "", Tooltip = opts.Tooltip, Visible = opts.Visible, Parent = opts.Parent }, "Card", "stack")
+	self.TextBlock.Visible = false
+	local row = Util.frame(self.Body, { Size = UDim2.new(1, 0, 0, 40) })
+	local tile = Util.new("Frame", {
+		Size = UDim2.fromOffset(40, 40),
+		Theme = { BackgroundColor3 = "app_bg" },
+		Parent = row,
+	})
+	Util.corner(tile, Theme.Sizes.radius_pill)
+	Util.stroke(tile, "border")
+	local image = Util.new("ImageLabel", {
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, -8, 1, -8),
+		Position = UDim2.fromOffset(4, 4),
+		ScaleType = Enum.ScaleType.Fit,
+		Parent = tile,
+	})
+	local letter = Util.text(tile, "", "section", "text_muted", {
+		Size = UDim2.fromScale(1, 1),
+		AutomaticSize = Enum.AutomaticSize.None,
+		TextXAlignment = Enum.TextXAlignment.Center,
+	})
+	local textCol = Util.frame(row, { Size = UDim2.new(1, -52, 1, 0), Position = UDim2.fromOffset(52, 0) })
+	Util.list(textCol, "V", 2, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+	local title = Util.text(textCol, "", "bold", "text", { LayoutOrder = 1 })
+	local subtitle = Util.text(textCol, "", "secondary", "text_muted", {
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		TextWrapped = true,
+		LayoutOrder = 2,
+	})
+	function self:Normalize(v)
+		local cur = type(self.Value) == "table" and self.Value or {}
+		local out = { Title = cur.Title, Subtitle = cur.Subtitle, Image = cur.Image }
+		if type(v) == "table" then
+			for k, x in pairs(v) do
+				out[k] = x
+			end
+		end
+		return out
+	end
+	function self:Render(v)
+		title.Text = tostring(v.Title or "")
+		subtitle.Text = tostring(v.Subtitle or "")
+		subtitle.Visible = subtitle.Text ~= ""
+		local ok = v.Image ~= nil and Icons:Apply(image, v.Image)
+		image.Visible = ok == true
+		letter.Visible = not image.Visible
+		letter.Text = string.upper(string.sub(title.Text, 1, 1))
+	end
+	self.Value = self:Normalize(opts)
+	self:Render(self.Value)
+	return self
+end
+
+return Display
+end
+
+__modules["Elements/Dropdown"] = function(...)
+local import = ...
+local Theme = import("Theme")
+local Util = import("Util")
+local Popup = import("Popup")
+local Base = import("Elements/Base")
+
+local ITEM_H = 28
+local MAX_H = 240
+local SEARCH_AFTER = 8
+
+local function new(section, opts)
+	opts = opts or {}
+	local multi = opts.Multi == true or opts.Multiple == true
+	local options = {}
+	local self = Base.create(section, opts, "Dropdown", "inline")
+	local width = tonumber(opts.Width) or 180
+
+	local button = Util.new("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		Size = UDim2.fromOffset(width, 28),
+		Theme = { BackgroundColor3 = "button_bg" },
+		Parent = self.Control,
+	})
+	Util.corner(button, Theme.Sizes.radius_control)
+	Util.stroke(button, "button_border")
+	local label = Util.text(button, "", "body", "text", {
+		Size = UDim2.new(1, -36, 1, 0),
+		Position = UDim2.fromOffset(10, 0),
+		AutomaticSize = Enum.AutomaticSize.None,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	local chevron = Util.glyph(button, "chevron_down", 10, "text_muted")
+	chevron.AnchorPoint = Vector2.new(1, 0.5)
+	chevron.Position = UDim2.new(1, -10, 0.5, 0)
+
+	local function has(list, v)
+		for _, x in ipairs(list) do
+			if x == v then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function setOptions(list)
+		options = {}
+		for _, o in ipairs(list or {}) do
+			table.insert(options, tostring(o))
+		end
+	end
+	setOptions(opts.Options or opts.Values)
+
+	function self:Normalize(v)
+		if multi then
+			local out = {}
+			if type(v) == "table" then
+				for _, x in ipairs(v) do
+					if has(options, tostring(x)) and not has(out, tostring(x)) then
+						table.insert(out, tostring(x))
+					end
+				end
+			elseif v ~= nil and has(options, tostring(v)) then
+				table.insert(out, tostring(v))
+			end
+			return out
+		end
+		if v == nil then
+			return nil
+		end
+		if has(options, tostring(v)) then
+			return tostring(v)
+		end
+		return nil
+	end
+
+	function self:Render(v)
+		if multi then
+			if #v == 0 then
+				label.Text = tostring(opts.Placeholder or "None")
+				Theme.bind(label, "TextColor3", "text_muted")
+			elseif #v <= 2 then
+				label.Text = table.concat(v, ", ")
+				Theme.bind(label, "TextColor3", "text")
+			else
+				label.Text = tostring(#v) .. " selected"
+				Theme.bind(label, "TextColor3", "text")
+			end
+		else
+			label.Text = v or tostring(opts.Placeholder or "Select")
+			Theme.bind(label, "TextColor3", v and "text" or "text_muted")
+		end
+	end
+
+	local function isSelected(o)
+		if multi then
+			return has(self.Value, o)
+		end
+		return self.Value == o
+	end
+
+	local function openList()
+		if not self:Enabled() then
+			return
+		end
+		if Popup.Current and Popup.Current.anchor == button then
+			Popup.close()
+			return
+		end
+		local searchable = #options > SEARCH_AFTER
+		local popupW = math.max(width, 180)
+		local listH = math.min(#options * (ITEM_H + 2) + 8, MAX_H)
+		local totalH = listH + (searchable and 38 or 0)
+		Popup.open(button, popupW, totalH, function(panel, maid)
+			local search
+			if searchable then
+				local box = Util.new("Frame", {
+					Size = UDim2.new(1, -12, 0, 28),
+					Position = UDim2.fromOffset(6, 6),
+					Theme = { BackgroundColor3 = "button_bg" },
+					Parent = panel,
+				})
+				Util.corner(box, Theme.Sizes.radius_control)
+				Util.stroke(box, "button_border")
+				search = Util.new("TextBox", {
+					BackgroundTransparency = 1,
+					Size = UDim2.new(1, -16, 1, 0),
+					Position = UDim2.fromOffset(8, 0),
+					ClearTextOnFocus = false,
+					Text = "",
+					PlaceholderText = "Search",
+					TextXAlignment = Enum.TextXAlignment.Left,
+					TextStyle = "body",
+					Theme = { TextColor3 = "text", PlaceholderColor3 = "text_faint" },
+					Parent = box,
+				})
+			end
+			local scroll = Util.new("ScrollingFrame", {
+				BackgroundTransparency = 1,
+				Size = UDim2.new(1, 0, 0, listH),
+				Position = UDim2.fromOffset(0, searchable and 38 or 0),
+				CanvasSize = UDim2.new(),
+				AutomaticCanvasSize = Enum.AutomaticSize.Y,
+				ScrollBarThickness = 3,
+				ScrollingDirection = Enum.ScrollingDirection.Y,
+				Theme = { ScrollBarImageColor3 = "text_faint" },
+				Parent = panel,
+			})
+			Util.pad(scroll, 4, 4, 4, 4)
+			Util.list(scroll, "V", 2)
+			local rows = {}
+			local function paint()
+				for _, r in ipairs(rows) do
+					local on = isSelected(r.name)
+					r.check.Visible = on
+					Theme.bind(r.label, "TextColor3", on and "text_strong" or "text")
+				end
+			end
+			for i, o in ipairs(options) do
+				local item = Util.new("TextButton", {
+					Text = "",
+					AutoButtonColor = false,
+					Size = UDim2.new(1, 0, 0, ITEM_H),
+					BackgroundTransparency = 1,
+					Theme = { BackgroundColor3 = "item_hover" },
+					LayoutOrder = i,
+					Parent = scroll,
+				})
+				Util.corner(item, Theme.Sizes.radius_pill)
+				local itemLabel = Util.text(item, o, "body", "text", {
+					Size = UDim2.new(1, -36, 1, 0),
+					Position = UDim2.fromOffset(8, 0),
+					AutomaticSize = Enum.AutomaticSize.None,
+					TextTruncate = Enum.TextTruncate.AtEnd,
+				})
+				local check = Util.glyph(item, "check", 12, "text")
+				check.AnchorPoint = Vector2.new(1, 0.5)
+				check.Position = UDim2.new(1, -8, 0.5, 0)
+				table.insert(rows, { button = item, label = itemLabel, check = check, name = o })
+				maid:Connect(item.MouseEnter, function()
+					item.BackgroundTransparency = 0
+				end)
+				maid:Connect(item.MouseLeave, function()
+					item.BackgroundTransparency = 1
+				end)
+				maid:Connect(item.Activated, function()
+					if multi then
+						local picked = {}
+						local found = false
+						for _, x in ipairs(self.Value) do
+							if x == o then
+								found = true
+							else
+								table.insert(picked, x)
+							end
+						end
+						if not found then
+							table.insert(picked, o)
+						end
+						self:Set(picked)
+						paint()
+					else
+						self:Set(o)
+						Popup.close()
+					end
+				end)
+			end
+			paint()
+			if search then
+				maid:Connect(search:GetPropertyChangedSignal("Text"), function()
+					local q = string.lower(search.Text)
+					for _, r in ipairs(rows) do
+						r.button.Visible = q == "" or string.find(string.lower(r.name), q, 1, true) ~= nil
+					end
+				end)
+				task.defer(function()
+					if search.Parent then
+						search:CaptureFocus()
+					end
+				end)
+			end
+		end)
+	end
+
+	self.Maid:Connect(button.Activated, openList)
+
+	function self:SetOptions(list)
+		setOptions(list)
+		self:Set(self.Value, true)
+		return self
+	end
+	function self:GetOptions()
+		return table.clone(options)
+	end
+	function self:Serialize()
+		if multi then
+			return table.clone(self.Value)
+		end
+		return self.Value
+	end
+
+	self.Value = self:Normalize(opts.Default)
+	if not multi and self.Value == nil and opts.Default == nil and opts.AllowNone ~= true then
+		self.Value = options[1]
+	end
+	self:Render(self.Value)
+	if self.Flag then
+		self:_Commit(self.Value, true)
+	end
+	return self
+end
+
+return { new = new }
+end
+
+__modules["Elements/Input"] = function(...)
+local import = ...
+local Theme = import("Theme")
+local Util = import("Util")
+local Base = import("Elements/Base")
+
+local function new(section, opts)
+	opts = opts or {}
+	local numeric = opts.Numeric == true
+	local masked = opts.Masked == true
+	local suffix = opts.Suffix and tostring(opts.Suffix) or ""
+	local self = Base.create(section, opts, "Input", "inline")
+	local width = tonumber(opts.Width) or 180
+
+	local box = Util.new("Frame", {
+		Size = UDim2.fromOffset(width, 28),
+		Theme = { BackgroundColor3 = "button_bg" },
+		Parent = self.Control,
+	})
+	Util.corner(box, Theme.Sizes.radius_control)
+	local stroke = Util.stroke(box, "button_border")
+	local suffixW = 0
+	if suffix ~= "" then
+		local s = Util.text(box, suffix, "mono_small", "text_muted", {
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -10, 0.5, 0),
+		})
+		suffixW = 8 * #suffix + 10
+		s.Name = "Suffix"
+	end
+	local text = Util.new("TextBox", {
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, -(20 + suffixW), 1, 0),
+		Position = UDim2.fromOffset(10, 0),
+		ClearTextOnFocus = opts.ClearOnFocus == true,
+		Text = "",
+		PlaceholderText = tostring(opts.Placeholder or ""),
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		TextStyle = numeric and "mono" or "body",
+		Theme = { TextColor3 = "text", PlaceholderColor3 = "text_faint" },
+		Parent = box,
+	})
+	self.TextBox = text
+
+	local function shown(v)
+		if v == nil then
+			return ""
+		end
+		local s = tostring(v)
+		if masked and not text:IsFocused() and s ~= "" then
+			return string.rep("*", math.min(#s, 24))
+		end
+		return s
+	end
+
+	function self:Normalize(v)
+		if numeric then
+			local n = tonumber(v)
+			if not n then
+				return tonumber(opts.Default) or tonumber(opts.Min) or 0
+			end
+			if opts.Min then
+				n = math.max(n, tonumber(opts.Min) or n)
+			end
+			if opts.Max then
+				n = math.min(n, tonumber(opts.Max) or n)
+			end
+			if opts.Integer then
+				n = math.floor(n + 0.5)
+			end
+			return n
+		end
+		local s = v == nil and "" or tostring(v)
+		if opts.MaxLength then
+			s = Util.utf8sub(s, tonumber(opts.MaxLength) or #s)
+		end
+		return s
+	end
+	function self:Render(v)
+		if not text:IsFocused() then
+			text.Text = shown(v)
+		end
+	end
+
+	self.Maid:Connect(text.Focused, function()
+		Theme.bind(stroke, "Color", "primary_border")
+		if not self:Enabled() then
+			text:ReleaseFocus()
+			return
+		end
+		if masked and not (opts.ClearOnFocus == true) then
+			text.Text = self.Value == nil and "" or tostring(self.Value)
+		end
+	end)
+	if numeric then
+		self.Maid:Connect(text:GetPropertyChangedSignal("Text"), function()
+			local cleaned = string.gsub(text.Text, "[^%d%.%-]", "")
+			if cleaned ~= text.Text then
+				text.Text = cleaned
+			end
+		end)
+	end
+	if opts.Live and not numeric then
+		self.Maid:Connect(text:GetPropertyChangedSignal("Text"), function()
+			if text:IsFocused() and self:Enabled() then
+				self:Set(text.Text)
+			end
+		end)
+	end
+	self.Maid:Connect(text.FocusLost, function(enter)
+		Theme.bind(stroke, "Color", "button_border")
+		if self:Enabled() then
+			local raw = text.Text
+			if not (opts.ClearOnFocus == true and raw == "" and not enter) then
+				self:Set(raw)
+			end
+		end
+		text.Text = shown(self.Value)
+	end)
+
+	self.Value = self:Normalize(opts.Default)
+	self:Render(self.Value)
+	if self.Flag then
+		self:_Commit(self.Value, true)
+	end
+	return self
+end
+
+return { new = new }
+end
+
+__modules["Elements/Keybind"] = function(...)
+local import = ...
+local Theme = import("Theme")
+local Util = import("Util")
+local Env = import("Env")
+local Base = import("Elements/Base")
+
+local MODES = { Toggle = true, Hold = true, Always = true }
+
+local function keyName(input)
+	if input.UserInputType == Enum.UserInputType.Keyboard then
+		return input.KeyCode.Name
+	end
+	if input.UserInputType == Enum.UserInputType.MouseButton2 then
+		return "MouseButton2"
+	end
+	if input.UserInputType == Enum.UserInputType.MouseButton3 then
+		return "MouseButton3"
+	end
+	return nil
+end
+
+local function valid(name)
+	if name == nil or name == "" or name == "None" then
+		return nil
+	end
+	if name == "MouseButton2" or name == "MouseButton3" then
+		return name
+	end
+	local ok, code = pcall(function()
+		return Enum.KeyCode[name]
+	end)
+	if ok and code and code ~= Enum.KeyCode.Unknown then
+		return name
+	end
+	return nil
+end
+
+local function new(section, opts)
+	opts = opts or {}
+	local self = Base.create(section, opts, "Keybind", "inline")
+	self.Mode = MODES[opts.Mode or ""] and opts.Mode or "Toggle"
+	self.Active = false
+	local listening = false
+
+	local button = Util.new("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		Size = UDim2.fromOffset(0, 26),
+		AutomaticSize = Enum.AutomaticSize.X,
+		Theme = { BackgroundColor3 = "button_bg" },
+		Parent = self.Control,
+	})
+	Util.corner(button, Theme.Sizes.radius_control)
+	local stroke = Util.stroke(button, "button_border")
+	Util.pad(button, 0, 10, 0, 10)
+	Util.new("UISizeConstraint", { MinSize = Vector2.new(70, 26), Parent = button })
+	local label = Util.text(button, "None", "mono_small", "text", {
+		Size = UDim2.new(0, 0, 1, 0),
+		AutomaticSize = Enum.AutomaticSize.X,
+		TextXAlignment = Enum.TextXAlignment.Center,
+	})
+	label.Position = UDim2.fromScale(0, 0)
+
+	function self:Normalize(v)
+		if typeof(v) == "EnumItem" then
+			v = v.Name
+		end
+		return valid(v and tostring(v)) or "None"
+	end
+	function self:Render(v)
+		label.Text = listening and "..." or v
+	end
+
+	local pressCallback = opts.OnPress or opts.Callback
+	local function fire(state)
+		self.Active = state
+		if pressCallback then
+			Util.safe(self.Title ~= "" and self.Title or "Keybind", pressCallback, state)
+		end
+	end
+	local function changed(v, silent)
+		self.Value = v
+		if self.Flag then
+			import("State").Flags[self.Flag] = v
+		end
+		self:Render(v)
+		if not silent then
+			if opts.ChangedCallback then
+				Util.safe("Keybind", opts.ChangedCallback, v)
+			end
+			self.Changed:Fire(v)
+		end
+	end
+	function self:Set(v, silent)
+		changed(self:Normalize(v), silent)
+		return self
+	end
+	function self:SetMode(mode)
+		if MODES[mode] then
+			self.Mode = mode
+		end
+		return self
+	end
+	function self:IsActive()
+		return self.Active
+	end
+
+	self.Maid:Connect(button.Activated, function()
+		if not self:Enabled() then
+			return
+		end
+		listening = true
+		Theme.bind(stroke, "Color", "primary_border")
+		self:Render(self.Value)
+	end)
+
+	local function matches(input)
+		local name = keyName(input)
+		return name ~= nil and name == self.Value
+	end
+
+	self.Maid:Connect(Env.UserInputService.InputBegan, function(input, processed)
+		if listening then
+			local name = keyName(input)
+			if input.KeyCode == Enum.KeyCode.Escape then
+				listening = false
+				Theme.bind(stroke, "Color", "button_border")
+				changed("None")
+				return
+			end
+			if name and name ~= "Unknown" then
+				listening = false
+				Theme.bind(stroke, "Color", "button_border")
+				changed(self:Normalize(name))
+			end
+			return
+		end
+		if processed or not self:Enabled() or self.Value == "None" then
+			return
+		end
+		if Env.UserInputService:GetFocusedTextBox() then
+			return
+		end
+		if matches(input) and pressCallback then
+			if self.Mode == "Toggle" then
+				fire(not self.Active)
+			elseif self.Mode == "Hold" then
+				fire(true)
+			else
+				fire(true)
+			end
+		end
+	end)
+	self.Maid:Connect(Env.UserInputService.InputEnded, function(input)
+		if listening or not self:Enabled() then
+			return
+		end
+		if self.Mode == "Hold" and matches(input) and pressCallback then
+			fire(false)
+		end
+	end)
+
+	self.Value = self:Normalize(opts.Default)
+	self:Render(self.Value)
+	if self.Flag then
+		import("State").Flags[self.Flag] = self.Value
+	end
+	return self
+end
+
+return { new = new }
+end
+
+__modules["Elements/Segmented"] = function(...)
+local import = ...
+local Theme = import("Theme")
+local Util = import("Util")
+local Base = import("Elements/Base")
+
+local function build(parent, options, maid, onPick)
+	local bar = Util.new("Frame", {
+		Size = UDim2.fromOffset(0, 28),
+		AutomaticSize = Enum.AutomaticSize.X,
+		Theme = { BackgroundColor3 = "button_bg" },
+		Parent = parent,
+	})
+	Util.corner(bar, Theme.Sizes.radius_control)
+	Util.stroke(bar, "button_border")
+	Util.pad(bar, 2, 2, 2, 2)
+	Util.list(bar, "H", 2, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+	local buttons = {}
+	for i, name in ipairs(options) do
+		local b = Util.new("TextButton", {
+			Text = "",
+			AutoButtonColor = false,
+			Size = UDim2.fromOffset(0, 22),
+			AutomaticSize = Enum.AutomaticSize.X,
+			BackgroundTransparency = 1,
+			Theme = { BackgroundColor3 = "item_hover" },
+			LayoutOrder = i,
+			Parent = bar,
+		})
+		Util.corner(b, Theme.Sizes.radius_pill)
+		Util.pad(b, 0, 10, 0, 10)
+		local label = Util.text(b, tostring(name), "body", "text_secondary", {
+			Size = UDim2.new(0, 0, 1, 0),
+			AutomaticSize = Enum.AutomaticSize.X,
+		})
+		buttons[i] = { button = b, label = label, name = tostring(name) }
+		maid:Connect(b.Activated, function()
+			onPick(tostring(name), i)
+		end)
+	end
+	local function render(selected)
+		for _, e in ipairs(buttons) do
+			local on = e.name == selected
+			Util.tween(e.button, { BackgroundTransparency = on and 0 or 1 })
+			Theme.bind(e.label, "TextColor3", on and "text_strong" or "text_secondary")
+		end
+	end
+	return bar, render
+end
+
+local function new(section, opts)
+	opts = opts or {}
+	local options = {}
+	for _, o in ipairs(opts.Options or opts.Values or {}) do
+		table.insert(options, tostring(o))
+	end
+	local self = Base.create(section, opts, "Segmented", "inline")
+	local _, render = build(self.Control, options, self.Maid, function(name)
+		if self:Enabled() and name ~= self.Value then
+			self:Set(name)
+		end
+	end)
+	function self:Normalize(v)
+		if type(v) == "number" then
+			return options[v] or options[1]
+		end
+		for _, o in ipairs(options) do
+			if o == tostring(v) then
+				return o
+			end
+		end
+		return options[1]
+	end
+	function self:Render(v)
+		render(v)
+	end
+	self.Value = self:Normalize(opts.Default or options[1])
+	render(self.Value)
+	if self.Flag then
+		self:_Commit(self.Value, true)
+	end
+	return self
+end
+
+return { new = new, build = build }
+end
+
+__modules["Elements/Slider"] = function(...)
+local import = ...
+local Theme = import("Theme")
+local Util = import("Util")
+local Base = import("Elements/Base")
+
+local TRACK_W = 140
+
+local function new(section, opts)
+	opts = opts or {}
+	local self = Base.create(section, opts, "Slider", "inline")
+	local min = tonumber(opts.Min) or 0
+	local max = tonumber(opts.Max) or 100
+	if max <= min then
+		max = min + 1
+	end
+	local step = tonumber(opts.Step) or 1
+	local suffix = opts.Suffix and tostring(opts.Suffix) or ""
+
+	local holder = Util.frame(self.Control, { Size = UDim2.fromOffset(TRACK_W + 76, 26) })
+	local hit = Util.new("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		BackgroundTransparency = 1,
+		Size = UDim2.fromOffset(TRACK_W, 26),
+		Parent = holder,
+	})
+	local track = Util.new("Frame", {
+		Size = UDim2.new(1, 0, 0, 4),
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.fromScale(0, 0.5),
+		Theme = { BackgroundColor3 = "toggle_off" },
+		Parent = hit,
+	})
+	Util.corner(track, 2)
+	local fill = Util.new("Frame", { Size = UDim2.fromScale(0, 1), Theme = { BackgroundColor3 = "toggle_on" }, Parent = track })
+	Util.corner(fill, 2)
+	local knob = Util.new("Frame", {
+		Size = UDim2.fromOffset(12, 12),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0, 0.5),
+		Theme = { BackgroundColor3 = "text_strong" },
+		Parent = track,
+	})
+	Util.corner(knob, 6)
+
+	local box = Util.new("Frame", {
+		Size = UDim2.fromOffset(64, 26),
+		Position = UDim2.fromOffset(TRACK_W + 12, 0),
+		Theme = { BackgroundColor3 = "button_bg" },
+		Parent = holder,
+	})
+	Util.corner(box, Theme.Sizes.radius_control)
+	Util.stroke(box, "button_border")
+	local input = Util.new("TextBox", {
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, -8, 1, 0),
+		Position = UDim2.fromOffset(4, 0),
+		ClearTextOnFocus = false,
+		Text = "",
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextStyle = "mono_small",
+		Theme = { TextColor3 = "text" },
+		Parent = box,
+	})
+
+	local function display(v)
+		local s = tostring(v)
+		if suffix ~= "" then
+			s = s .. " " .. suffix
+		end
+		return s
+	end
+
+	function self:Normalize(v)
+		v = tonumber(v) or min
+		v = math.clamp(v, min, max)
+		return math.clamp(Util.round(v, step), min, max)
+	end
+	function self:Render(v)
+		local a = (v - min) / (max - min)
+		fill.Size = UDim2.fromScale(a, 1)
+		knob.Position = UDim2.fromScale(a, 0.5)
+		if not input:IsFocused() then
+			input.Text = display(v)
+		end
+	end
+
+	local function fromX(x)
+		local p, s = track.AbsolutePosition.X, track.AbsoluteSize.X
+		if s <= 0 then
+			return
+		end
+		local a = math.clamp((x - p) / s, 0, 1)
+		local v = self:Normalize(min + a * (max - min))
+		if v ~= self.Value then
+			self:Set(v)
+		end
+	end
+
+	Util.drag(hit, self.Maid, {
+		onStart = function(inputObj)
+			if self:Enabled() then
+				fromX(Util.inputPos(inputObj).X)
+			end
+		end,
+		onMove = function(pos)
+			if self:Enabled() then
+				fromX(pos.X)
+			end
+		end,
+	})
+	self.Maid:Connect(input.FocusLost, function()
+		local raw = string.gsub(input.Text, "[^%d%.%-]", "")
+		local n = tonumber(raw)
+		if n and self:Enabled() then
+			self:Set(n)
+		end
+		input.Text = display(self.Value)
+	end)
+
+	self.Value = self:Normalize(opts.Default or min)
+	self:Render(self.Value)
+	if self.Flag then
+		self:_Commit(self.Value, true)
+	end
+	return self
+end
+
+return { new = new }
+end
+
+__modules["Elements/Table"] = function(...)
+local import = ...
+local Theme = import("Theme")
+local Util = import("Util")
+local Base = import("Elements/Base")
+
+local HEADER_H, ROW_H = 28, 26
+
+local function table_(section, opts)
+	opts = opts or {}
+	local self = Base.create(section, opts, "Table", "stack")
+	self.TextBlock.Visible = self.TitleLabel.Visible or self.DescLabel.Visible
+	local columns = opts.Columns or {}
+	local rows = {}
+	local maxH = tonumber(opts.MaxHeight) or 260
+
+	local frame = Util.new("Frame", {
+		Size = UDim2.new(1, 0, 0, HEADER_H),
+		Theme = { BackgroundColor3 = "app_bg" },
+		ClipsDescendants = true,
+		Parent = self.Body,
+	})
+	Util.corner(frame, Theme.Sizes.radius_control)
+	Util.stroke(frame, "border")
+	local header = Util.frame(frame, { Size = UDim2.new(1, 0, 0, HEADER_H) })
+	Util.new("Frame", {
+		Size = UDim2.new(1, 0, 0, 1),
+		Position = UDim2.new(0, 0, 1, -1),
+		Theme = { BackgroundColor3 = "border" },
+		Parent = header,
+	})
+	local scroll = Util.new("ScrollingFrame", {
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 1, -HEADER_H),
+		Position = UDim2.fromOffset(0, HEADER_H),
+		CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollBarThickness = 3,
+		ScrollingDirection = Enum.ScrollingDirection.Y,
+		Theme = { ScrollBarImageColor3 = "text_faint" },
+		Parent = frame,
+	})
+	Util.list(scroll, "V", 0)
+
+	local function colSize(c, n)
+		local w = tonumber(c.Width)
+		if not w then
+			return UDim2.new(1 / math.max(n, 1), 0, 1, 0)
+		end
+		if w <= 1 then
+			return UDim2.new(w, 0, 1, 0)
+		end
+		return UDim2.new(0, w, 1, 0)
+	end
+
+	local function cellsInto(parent, values, isHeader)
+		Util.list(parent, "H", 0, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+		Util.pad(parent, 0, 10, 0, 10)
+		for i, c in ipairs(columns) do
+			local raw = values[i]
+			local text, color = raw, nil
+			if type(raw) == "table" then
+				text, color = raw.Text or raw[1], raw.Color or raw[2]
+			end
+			local label = Util.text(parent, isHeader and string.upper(tostring(c.Name or c[1] or "")) or tostring(text == nil and "" or text), isHeader and "label" or (c.Mono and "mono_small" or "secondary"), isHeader and "text_faint" or "text", {
+				Size = colSize(c, #columns),
+				AutomaticSize = Enum.AutomaticSize.None,
+				TextTruncate = Enum.TextTruncate.AtEnd,
+				LayoutOrder = i,
+				TextXAlignment = c.Align == "Right" and Enum.TextXAlignment.Right or Enum.TextXAlignment.Left,
+			})
+			if color then
+				Base.paint(label, "TextColor3", color, "text")
+			end
+		end
+	end
+	cellsInto(header, {}, true)
+
+	local function resize()
+		local visible = math.min(#rows * ROW_H, maxH)
+		frame.Size = UDim2.new(1, 0, 0, HEADER_H + visible)
+	end
+
+	local function makeRow(values, index)
+		local r = Util.frame(scroll, { Size = UDim2.new(1, 0, 0, ROW_H), LayoutOrder = index })
+		if index > 1 then
+			Util.new("Frame", { Size = UDim2.new(1, 0, 0, 1), Theme = { BackgroundColor3 = "border_faint" }, Parent = r })
+		end
+		local cells = Util.frame(r, { Size = UDim2.fromScale(1, 1) })
+		cellsInto(cells, values, false)
+		return r
+	end
+
+	local function rebuild()
+		for _, r in ipairs(rows) do
+			if r.frame then
+				r.frame:Destroy()
+			end
+		end
+		for i, r in ipairs(rows) do
+			r.frame = makeRow(r.values, i)
+		end
+		resize()
+	end
+
+	function self:SetRows(list)
+		for _, r in ipairs(rows) do
+			if r.frame then
+				r.frame:Destroy()
+			end
+		end
+		rows = {}
+		for i, v in ipairs(list or {}) do
+			rows[i] = { values = v }
+		end
+		rebuild()
+		return self
+	end
+	function self:AddRow(values)
+		local i = #rows + 1
+		rows[i] = { values = values or {}, frame = makeRow(values or {}, i) }
+		resize()
+		return i
+	end
+	function self:UpdateRow(i, values)
+		local r = rows[i]
+		if not r then
+			return false
+		end
+		if r.frame then
+			r.frame:Destroy()
+		end
+		r.values = values or {}
+		r.frame = makeRow(r.values, i)
+		return true
+	end
+	function self:RemoveRow(i)
+		local r = rows[i]
+		if not r then
+			return false
+		end
+		table.remove(rows, i)
+		rebuild()
+		return true
+	end
+	function self:Clear()
+		return self:SetRows({})
+	end
+	function self:GetRows()
+		local out = {}
+		for i, r in ipairs(rows) do
+			out[i] = r.values
+		end
+		return out
+	end
+	function self:Get()
+		return self:GetRows()
+	end
+	function self:Set(list)
+		return self:SetRows(list)
+	end
+	self:SetRows(opts.Rows)
+	return self
+end
+
+local function logBox(section, opts)
+	opts = opts or {}
+	local self = Base.create(section, opts, "LogBox", "stack")
+	self.TextBlock.Visible = self.TitleLabel.Visible or self.DescLabel.Visible
+	local max = tonumber(opts.Max) or 200
+	local lines = {}
+	local frame = Util.new("Frame", {
+		Size = UDim2.new(1, 0, 0, tonumber(opts.Height) or 160),
+		Theme = { BackgroundColor3 = "app_bg" },
+		Parent = self.Body,
+	})
+	Util.corner(frame, Theme.Sizes.radius_control)
+	Util.stroke(frame, "border")
+	local scroll = Util.new("ScrollingFrame", {
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 1),
+		CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollBarThickness = 3,
+		ScrollingDirection = Enum.ScrollingDirection.Y,
+		Theme = { ScrollBarImageColor3 = "text_faint" },
+		Parent = frame,
+	})
+	Util.pad(scroll, 6, 8, 6, 8)
+	Util.list(scroll, "V", 1)
+	local counter = 0
+	local function atBottom()
+		return scroll.CanvasPosition.Y + scroll.AbsoluteWindowSize.Y >= scroll.AbsoluteCanvasSize.Y - 24
+	end
+	function self:Append(text, color)
+		local follow = atBottom()
+		counter = counter + 1
+		local stamp = opts.Timestamps == false and "" or (os.date("%H:%M:%S") .. "  ")
+		local l = Util.text(scroll, stamp .. tostring(text), "mono_tiny", "text_secondary", {
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			TextWrapped = true,
+			LayoutOrder = counter,
+		})
+		if color then
+			Base.paint(l, "TextColor3", color, "text_secondary")
+		end
+		table.insert(lines, l)
+		while #lines > max do
+			local old = table.remove(lines, 1)
+			old:Destroy()
+		end
+		if follow then
+			task.defer(function()
+				if scroll.Parent then
+					scroll.CanvasPosition = Vector2.new(0, math.max(0, scroll.AbsoluteCanvasSize.Y - scroll.AbsoluteWindowSize.Y))
+				end
+			end)
+		end
+		return self
+	end
+	function self:Clear()
+		for _, l in ipairs(lines) do
+			l:Destroy()
+		end
+		lines = {}
+		return self
+	end
+	function self:Get()
+		local out = {}
+		for i, l in ipairs(lines) do
+			out[i] = l.Text
+		end
+		return out
+	end
+	function self:Set(list)
+		self:Clear()
+		for _, t in ipairs(type(list) == "table" and list or {}) do
+			self:Append(t)
+		end
+		return self
+	end
+	return self
+end
+
+return { table = table_, logBox = logBox }
+end
+
+__modules["Elements/Text"] = function(...)
+local import = ...
+local Util = import("Util")
+local Base = import("Elements/Base")
+
+local function label(section, opts)
+	if type(opts) ~= "table" then
+		opts = { Text = tostring(opts) }
+	end
+	local text = opts.Text or opts.Title or ""
+	local copy = {}
+	for k, v in pairs(opts) do
+		copy[k] = v
+	end
+	copy.Title = ""
+	copy.Description = nil
+	local self = Base.create(section, copy, "Label", "stack")
+	self.TextBlock.Visible = opts.Tag ~= nil
+	local l = Util.text(self.Body, tostring(text), "body", "text_secondary", {
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		TextWrapped = true,
+		RichText = false,
+	})
+	if opts.Color then
+		Base.paint(l, "TextColor3", opts.Color, "text_secondary")
+	end
+	self.Label = l
+	self.Value = tostring(text)
+	function self:Normalize(v)
+		return tostring(v or "")
+	end
+	function self:Render(v)
+		l.Text = v
+	end
+	function self:SetText(v)
+		return self:Set(v, true)
+	end
+	function self:SetColor(c)
+		Base.paint(l, "TextColor3", c, "text_secondary")
+		return self
+	end
+	return self
+end
+
+local function paragraph(section, opts)
+	opts = opts or {}
+	local copy = {}
+	for k, v in pairs(opts) do
+		copy[k] = v
+	end
+	copy.Description = nil
+	local self = Base.create(section, copy, "Paragraph", "stack")
+	local body = Util.text(self.Body, tostring(opts.Text or opts.Content or ""), "secondary", "text_secondary", {
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		TextWrapped = true,
+	})
+	self.Value = body.Text
+	function self:Normalize(v)
+		return tostring(v or "")
+	end
+	function self:Render(v)
+		body.Text = v
+	end
+	function self:SetText(v)
+		return self:Set(v, true)
+	end
+	return self
+end
+
+local function banner(section, opts)
+	if type(opts) ~= "table" then
+		opts = { Text = tostring(opts) }
+	end
+	local kind = string.lower(tostring(opts.Type or "info"))
+	local token = (kind == "warn" or kind == "warning") and "amber" or (kind == "error" and "red" or "text_muted")
+	local self = Base.create(section, { Title = "", Tooltip = opts.Tooltip, Visible = opts.Visible, Parent = opts.Parent }, "Banner", "stack")
+	self.TextBlock.Visible = false
+	local row = Util.frame(self.Body, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y })
+	Util.list(row, "H", 10, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+	local icon
+	local function makeIcon(k, tok)
+		if icon then
+			icon:Destroy()
+		end
+		icon = Util.icon(row, opts.Icon, 14, tok, (k == "warn" or k == "warning" or k == "error") and "warn" or "info")
+		icon.LayoutOrder = 1
+	end
+	makeIcon(kind, token)
+	local text = Util.text(row, tostring(opts.Text or ""), "body", "text", {
+		Size = UDim2.new(1, -24, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		TextWrapped = true,
+		LayoutOrder = 2,
+	})
+	self.Value = text.Text
+	function self:Normalize(v)
+		return tostring(v or "")
+	end
+	function self:Render(v)
+		text.Text = v
+	end
+	function self:SetText(v)
+		return self:Set(v, true)
+	end
+	function self:SetType(k)
+		k = string.lower(tostring(k or "info"))
+		local tok = (k == "warn" or k == "warning") and "amber" or (k == "error" and "red" or (k == "success" and "green" or "text_muted"))
+		makeIcon(k, tok)
+		Base.paint(text, "TextColor3", (k == "info") and "text" or tok, "text")
+		return self
+	end
+	return self
+end
+
+return { label = label, paragraph = paragraph, banner = banner }
+end
+
+__modules["Elements/Toggle"] = function(...)
+local import = ...
+local Theme = import("Theme")
+local Util = import("Util")
+local Base = import("Elements/Base")
+
+local TRACK_W, TRACK_H, KNOB = 34, 18, 14
+
+local function build(parent, maid, onToken, onKnobToken)
+	local button = Util.new("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		BackgroundTransparency = 1,
+		Size = UDim2.fromOffset(TRACK_W, TRACK_H),
+		Parent = parent,
+	})
+	local track = Util.new("Frame", {
+		Size = UDim2.fromScale(1, 1),
+		Theme = { BackgroundColor3 = "toggle_off" },
+		Parent = button,
+	})
+	Util.corner(track, TRACK_H / 2)
+	local knob = Util.new("Frame", {
+		Size = UDim2.fromOffset(KNOB, KNOB),
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 2, 0.5, 0),
+		Theme = { BackgroundColor3 = "toggle_off_knob" },
+		Parent = track,
+	})
+	Util.corner(knob, KNOB / 2)
+	local function render(on, instant)
+		Theme.bind(track, "BackgroundColor3", on and (onToken or "toggle_on") or "toggle_off")
+		Theme.bind(knob, "BackgroundColor3", on and (onKnobToken or "toggle_on_knob") or "toggle_off_knob")
+		local pos = UDim2.new(0, on and (TRACK_W - KNOB - 2) or 2, 0.5, 0)
+		if instant then
+			knob.Position = pos
+		else
+			Util.tween(knob, { Position = pos })
+		end
+	end
+	return button, render
+end
+
+local function new(section, opts)
+	opts = opts or {}
+	local self = Base.create(section, opts, "Toggle", "inline")
+	self.Value = opts.Default == true
+	local button, render = build(self.Control, self.Maid)
+	function self:Normalize(v)
+		return v == true
+	end
+	function self:Render(v)
+		render(v)
+	end
+	self.Maid:Connect(button.Activated, function()
+		if self:Enabled() then
+			self:Set(not self.Value)
+		end
+	end)
+	render(self.Value, true)
+	if self.Flag then
+		self:_Commit(self.Value, true)
+	end
+	return self
+end
+
+return { new = new, build = build }
+end
+
+__modules["Env"] = function(...)
+local import = ...
+
+local Env = {}
+
+local function fn(v)
+	if type(v) == "function" then
+		return v
+	end
+	return nil
+end
+
+local function field(t, k)
+	if type(t) == "table" then
+		return t[k]
+	end
+	return nil
+end
+
+Env.cloneref = fn(cloneref)
+
+function Env.ref(obj)
+	if Env.cloneref then
+		local ok, r = pcall(Env.cloneref, obj)
+		if ok and r then
+			return r
+		end
+	end
+	return obj
+end
+
+function Env.service(name)
+	local ok, s = pcall(function()
+		return game:GetService(name)
+	end)
+	if ok and s then
+		return Env.ref(s)
+	end
+	return nil
+end
+
+Env.Players = Env.service("Players")
+Env.UserInputService = Env.service("UserInputService")
+Env.RunService = Env.service("RunService")
+Env.TweenService = Env.service("TweenService")
+Env.HttpService = Env.service("HttpService")
+Env.CoreGui = Env.service("CoreGui")
+Env.Stats = Env.service("Stats")
+Env.MarketplaceService = Env.service("MarketplaceService")
+Env.TextService = Env.service("TextService")
+Env.GuiService = Env.service("GuiService")
+
+Env.request = fn(request) or fn(http_request) or fn(field(syn, "request")) or fn(field(http, "request")) or fn(field(fluxus, "request"))
+Env.wsConnect = fn(field(WebSocket, "connect")) or fn(field(field(syn, "websocket"), "connect"))
+Env.writefile = fn(writefile)
+Env.readfile = fn(readfile)
+Env.isfile = fn(isfile)
+Env.makefolder = fn(makefolder)
+Env.isfolder = fn(isfolder)
+Env.listfiles = fn(listfiles)
+Env.delfile = fn(delfile)
+Env.getcustomasset = fn(getcustomasset) or fn(getsynasset)
+Env.gethui = fn(gethui)
+Env.protectGui = fn(field(syn, "protect_gui")) or fn(protect_gui)
+Env.getgenv = fn(getgenv)
+Env.base64decode = fn(field(crypt, "base64decode")) or fn(field(field(crypt, "base64"), "decode")) or fn(base64_decode) or fn(field(field(field(syn, "crypt"), "base64"), "decode"))
+
+Env.hasFiles = Env.writefile ~= nil and Env.readfile ~= nil and Env.isfile ~= nil
+
+function Env.genv()
+	if Env.getgenv then
+		local ok, g = pcall(Env.getgenv)
+		if ok and type(g) == "table" then
+			return g
+		end
+	end
+	return _G
+end
+
+function Env.localPlayer()
+	if Env.Players then
+		return Env.Players.LocalPlayer
+	end
+	return nil
+end
+
+function Env.randomName()
+	local chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	local out = {}
+	for i = 1, 16 do
+		local n = math.random(1, #chars)
+		out[i] = string.sub(chars, n, n)
+	end
+	return table.concat(out)
+end
+
+function Env.mountGui(gui)
+	if Env.gethui then
+		pcall(function()
+			gui.Parent = Env.gethui()
+		end)
+	end
+	if gui.Parent == nil and Env.protectGui and Env.CoreGui then
+		pcall(Env.protectGui, gui)
+		pcall(function()
+			gui.Parent = Env.CoreGui
+		end)
+	end
+	if gui.Parent == nil and Env.CoreGui then
+		pcall(function()
+			gui.Parent = Env.CoreGui
+		end)
+	end
+	if gui.Parent == nil then
+		local lp = Env.localPlayer()
+		if lp then
+			local pg = lp:FindFirstChildOfClass("PlayerGui") or lp:WaitForChild("PlayerGui", 10)
+			if pg then
+				gui.Parent = pg
+			end
+		end
+	end
+	return gui.Parent ~= nil
+end
+
+function Env.exists(path)
+	if not Env.isfile then
+		return false
+	end
+	local ok, r = pcall(Env.isfile, path)
+	return ok and r == true
+end
+
+function Env.folderExists(path)
+	if not Env.isfolder then
+		return false
+	end
+	local ok, r = pcall(Env.isfolder, path)
+	return ok and r == true
+end
+
+function Env.ensureFolder(path)
+	if not Env.makefolder then
+		return false
+	end
+	local built = ""
+	for part in string.gmatch(path, "[^/\\]+") do
+		built = built == "" and part or (built .. "/" .. part)
+		if not Env.folderExists(built) then
+			local ok = pcall(Env.makefolder, built)
+			if not ok then
+				return false
+			end
+		end
+	end
+	return true
+end
+
+function Env.read(path)
+	if not Env.readfile or not Env.exists(path) then
+		return nil
+	end
+	local ok, data = pcall(Env.readfile, path)
+	if ok and type(data) == "string" then
+		return data
+	end
+	return nil
+end
+
+function Env.write(path, data)
+	if not Env.writefile then
+		return false, "writefile is not available"
+	end
+	local folder = string.match(path, "^(.*)[/\\][^/\\]+$")
+	if folder and folder ~= "" then
+		Env.ensureFolder(folder)
+	end
+	local ok, err = pcall(Env.writefile, path, data)
+	if not ok then
+		return false, tostring(err)
+	end
+	return true
+end
+
+function Env.delete(path)
+	if not Env.delfile or not Env.exists(path) then
+		return false
+	end
+	local ok = pcall(Env.delfile, path)
+	return ok
+end
+
+function Env.list(folder)
+	if not Env.listfiles or not Env.folderExists(folder) then
+		return {}
+	end
+	local ok, list = pcall(Env.listfiles, folder)
+	if ok and type(list) == "table" then
+		return list
+	end
+	return {}
+end
+
+function Env.httpRequest(options)
+	if not Env.request then
+		return nil, "no request function"
+	end
+	local ok, res = pcall(Env.request, options)
+	if not ok then
+		return nil, tostring(res)
+	end
+	if type(res) ~= "table" then
+		return nil, "invalid response"
+	end
+	return res
+end
+
+function Env.httpGet(url)
+	if Env.request then
+		local res, err = Env.httpRequest({ Url = url, Method = "GET" })
+		if res then
+			local code = tonumber(res.StatusCode) or 0
+			if code >= 200 and code < 300 and type(res.Body) == "string" then
+				return res.Body
+			end
+			return nil, "HTTP " .. tostring(res.StatusCode)
+		end
+		return nil, err
+	end
+	local ok, body = pcall(function()
+		return game:HttpGet(url)
+	end)
+	if ok and type(body) == "string" then
+		return body
+	end
+	return nil, tostring(body)
+end
+
+function Env.now()
+	local ok, ms = pcall(function()
+		return DateTime.now().UnixTimestampMillis
+	end)
+	if ok and type(ms) == "number" then
+		return ms
+	end
+	return math.floor(os.time() * 1000)
+end
+
+return Env
+end
+
+__modules["Icons"] = function(...)
+local import = ...
+local Env = import("Env")
+
+local Icons = { Registry = {} }
+
+local function normalize(image, offset, size)
+	if type(image) == "number" then
+		image = "rbxassetid://" .. tostring(image)
+	end
+	if type(image) ~= "string" or image == "" then
+		return nil
+	end
+	local entry = { Image = image }
+	if typeof(offset) == "Vector2" then
+		entry.RectOffset = offset
+	elseif type(offset) == "table" and tonumber(offset[1]) and tonumber(offset[2]) then
+		entry.RectOffset = Vector2.new(tonumber(offset[1]), tonumber(offset[2]))
+	end
+	if typeof(size) == "Vector2" then
+		entry.RectSize = size
+	elseif type(size) == "table" and tonumber(size[1]) and tonumber(size[2]) then
+		entry.RectSize = Vector2.new(tonumber(size[1]), tonumber(size[2]))
+	end
+	return entry
+end
+
+function Icons:Register(name, image, offset, size)
+	if type(name) ~= "string" then
+		return false
+	end
+	if type(image) == "table" then
+		local entry = normalize(image.Image or image.image or image[1], image.RectOffset or image.offset, image.RectSize or image.size)
+		self.Registry[name] = entry
+		return entry ~= nil
+	end
+	local entry = normalize(image, offset, size)
+	self.Registry[name] = entry
+	return entry ~= nil
+end
+
+function Icons:RegisterMany(map)
+	if type(map) ~= "table" then
+		return 0
+	end
+	local n = 0
+	for name, v in pairs(map) do
+		if self:Register(name, v) then
+			n = n + 1
+		end
+	end
+	return n
+end
+
+function Icons:Load(url)
+	local body, err = Env.httpGet(url)
+	if not body then
+		return false, err
+	end
+	local ok, data = pcall(function()
+		return Env.HttpService:JSONDecode(body)
+	end)
+	if not ok or type(data) ~= "table" then
+		return false, "icon list is not valid JSON"
+	end
+	return true, self:RegisterMany(data)
+end
+
+function Icons:Get(spec)
+	if spec == nil then
+		return nil
+	end
+	if type(spec) == "table" then
+		return normalize(spec.Image or spec.image or spec[1], spec.RectOffset or spec.offset, spec.RectSize or spec.size)
+	end
+	if type(spec) == "number" then
+		return normalize(spec)
+	end
+	if type(spec) == "string" then
+		local reg = self.Registry[spec]
+		if reg then
+			return reg
+		end
+		if string.find(spec, "^rbxasset") or string.find(spec, "^rbxthumb") then
+			return { Image = spec }
+		end
+	end
+	return nil
+end
+
+function Icons:Apply(label, spec)
+	local entry = self:Get(spec)
+	if not entry then
+		return false
+	end
+	label.Image = entry.Image
+	if entry.RectSize then
+		label.ImageRectOffset = entry.RectOffset or Vector2.zero
+		label.ImageRectSize = entry.RectSize
+	else
+		label.ImageRectOffset = Vector2.zero
+		label.ImageRectSize = Vector2.zero
+	end
+	return true
+end
+
+return Icons
+end
+
+__modules["Link/Core"] = function(...)
+local import = ...
+local Env = import("Env")
+local Util = import("Util")
+local State = import("State")
+local Perf = import("Perf")
+local Protocol = import("Link/Protocol")
+local Transports = import("Link/Transports")
+
+local Link = {
+	Config = {
+		Token = "",
+		Port = 47890,
+		Transports = { "WebSocket", "HTTP", "File" },
+		FileFolder = "arawad_link",
+		ScriptName = "ArawadUI",
+		ScriptVersion = "1.0",
+		HeartbeatSec = 15,
+	},
+	AutoStatus = true,
+	RatePerSecond = 20,
+	QueueCap = 200,
+	FullEverySec = 300,
+}
+
+local StateChanged = Util.signal()
+local Activity = Util.signal()
+
+local S = {
+	state = "Disconnected",
+	transport = nil,
+	error = nil,
+	running = false,
+	session = 0,
+	conn = nil,
+	heartbeatSec = 15,
+	hbDue = 0,
+	needHello = false,
+	needFull = false,
+	needStatus = false,
+	needHb = false,
+	delta = { upsert = {}, remove = {}, currencies = false, any = false },
+	others = {},
+	status = { state = "", text = "", color = "", progress = nil },
+	fields = {},
+	currencies = {},
+	categories = {},
+	items = {},
+	order = {},
+	commands = {},
+	provider = nil,
+	watchThread = nil,
+	lastFull = 0,
+	tokens = 20,
+	refill = os.clock(),
+	sentTimes = {},
+	lastReply = nil,
+	gameName = nil,
+	fileDirty = true,
+	leaveConn = nil,
+}
+
+local function notify(text, kind)
+	local lib = State.Library
+	if lib and lib.Notify then
+		pcall(lib.Notify, lib, { Title = "Arawad Link", Text = text, Type = kind or "warning" })
+	end
+end
+
+local function setState(state, transport, err)
+	local changed = S.state ~= state or S.transport ~= transport or S.error ~= err
+	S.state = state
+	S.transport = transport
+	S.error = err
+	if changed then
+		StateChanged:Fire(state, err)
+		Activity:Fire("state", state .. (transport and (" via " .. transport) or "") .. (err and (": " .. err) or ""), 0)
+	end
+end
+
+local function userId()
+	local lp = Env.localPlayer()
+	return lp and lp.UserId or 0
+end
+
+local function markResync()
+	S.needHello = false
+	S.needFull = true
+	S.needStatus = true
+	S.needHb = true
+	S.fileDirty = true
+end
+
+local function pushOther(msg)
+	table.insert(S.others, msg)
+	while #S.others > Link.QueueCap do
+		table.remove(S.others, 1)
+	end
+	S.fileDirty = true
+end
+
+local function orderedItems()
+	local out = {}
+	for _, id in ipairs(S.order) do
+		local it = S.items[id]
+		if it then
+			table.insert(out, it)
+		end
+	end
+	return out
+end
+
+local function currencyList()
+	local out = {}
+	for _, c in ipairs(S.currencies) do
+		table.insert(out, c)
+	end
+	return out
+end
+
+local function gameName()
+	if S.gameName then
+		return S.gameName
+	end
+	local ok, info = pcall(function()
+		return Env.MarketplaceService:GetProductInfo(game.PlaceId)
+	end)
+	S.gameName = ok and type(info) == "table" and Protocol.str(info.Name, Protocol.MaxName) or ""
+	return S.gameName
+end
+
+local function helloMsg()
+	local lp = Env.localPlayer()
+	return Protocol.envelope("hello", {
+		token = Link.Config.Token,
+		username = Protocol.str(lp and lp.Name or "", Protocol.MaxName),
+		displayName = Protocol.str(lp and lp.DisplayName or "", Protocol.MaxName),
+		placeId = game.PlaceId,
+		jobId = Protocol.str(game.JobId, Protocol.MaxName),
+		game = gameName(),
+		script = { name = Protocol.str(Link.Config.ScriptName, Protocol.MaxName), version = Protocol.str(Link.Config.ScriptVersion, 40) },
+	}, userId())
+end
+
+local function statusMsg()
+	local fields = {}
+	for _, f in ipairs(S.fields) do
+		table.insert(fields, f)
+	end
+	local body = {
+		state = Protocol.str(S.status.state, 40),
+		text = Protocol.str(S.status.text, Protocol.MaxText),
+		color = Protocol.color(S.status.color),
+		fields = fields,
+	}
+	if S.status.progress ~= nil then
+		body.progress = math.clamp(Protocol.num(S.status.progress), 0, 1)
+	end
+	return Protocol.envelope("status", body, userId())
+end
+
+local function hbMsg()
+	return Protocol.envelope("hb", {
+		fps = Perf.fps(),
+		memMb = Perf.memory(),
+		ping = Perf.ping(),
+		state = Protocol.str(S.status.state, 40),
+		text = Protocol.str(S.status.text, Protocol.MaxText),
+	}, userId())
+end
+
+local function fullMsgs()
+	return Protocol.splitFull({
+		categories = S.categories,
+		currencies = currencyList(),
+		items = orderedItems(),
+	}, userId())
+end
+
+local function deltaMsg()
+	local d = S.delta
+	local upsert, remove = {}, {}
+	for id in pairs(d.upsert) do
+		if S.items[id] then
+			table.insert(upsert, S.items[id])
+		end
+	end
+	for id in pairs(d.remove) do
+		table.insert(remove, id)
+	end
+	local body = { mode = "delta", upsert = upsert, remove = remove }
+	if d.currencies then
+		body.currencies = currencyList()
+	end
+	return Protocol.envelope("inventory", body, userId())
+end
+
+local function clearDelta()
+	S.delta = { upsert = {}, remove = {}, currencies = false, any = false }
+end
+
+local function takeTokens()
+	local now = os.clock()
+	S.tokens = math.min(Link.RatePerSecond, S.tokens + (now - S.refill) * Link.RatePerSecond)
+	S.refill = now
+	return math.floor(S.tokens)
+end
+
+local function spend(n)
+	S.tokens = math.max(0, S.tokens - n)
+end
+
+local function nextBatch(max)
+	local out = {}
+	if max <= 0 then
+		return out
+	end
+	if S.needHello then
+		table.insert(out, helloMsg())
+		S.needHello = false
+	end
+	if #out < max and S.needFull then
+		for _, m in ipairs(fullMsgs()) do
+			table.insert(out, m)
+		end
+		S.needFull = false
+		clearDelta()
+		S.lastFull = os.clock()
+	end
+	if #out < max and S.delta.any then
+		table.insert(out, deltaMsg())
+		clearDelta()
+	end
+	if #out < max and S.needStatus then
+		table.insert(out, statusMsg())
+		S.needStatus = false
+	end
+	while #out < max and #S.others > 0 do
+		table.insert(out, table.remove(S.others, 1))
+	end
+	if #out < max and S.needHb then
+		table.insert(out, hbMsg())
+		S.needHb = false
+	end
+	return out
+end
+
+local function recordSent(msg, size)
+	table.insert(S.sentTimes, os.clock())
+	while #S.sentTimes > 0 and os.clock() - S.sentTimes[1] > 60 do
+		table.remove(S.sentTimes, 1)
+	end
+	Activity:Fire("out", msg.type, size)
+end
+
+local function ack(id, ok, err)
+	pushOther(Protocol.envelope("ack", { id = Protocol.str(id, 40), ok = ok == true, error = err and Protocol.str(err, Protocol.MaxText) or "" }, userId()))
+end
+
+local function applyProvider(res)
+	if type(res) ~= "table" then
+		return false
+	end
+	local items = Protocol.items(res.Items or res.items or {})
+	S.items, S.order = {}, {}
+	for _, it in ipairs(items) do
+		S.items[it.id] = it
+		table.insert(S.order, it.id)
+	end
+	if res.Categories or res.categories then
+		S.categories = Protocol.categories(res.Categories or res.categories)
+	end
+	if res.Currencies or res.currencies then
+		S.currencies = {}
+		for _, c in ipairs(res.Currencies or res.currencies) do
+			if type(c) == "table" then
+				local cur = Protocol.currency(c.id or c.Id, c.name or c.Name, c.amount or c.Amount, c)
+				if cur.id ~= "" then
+					table.insert(S.currencies, cur)
+				end
+			end
+		end
+	end
+	return true
+end
+
+local function callProvider()
+	if not S.provider then
+		return nil
+	end
+	local ok, res = Util.safe("Inventory provider", S.provider)
+	if ok then
+		return res
+	end
+	return nil
+end
+
+local function handleCommand(cmd)
+	local id = cmd.id
+	local name = tostring(cmd.name or "")
+	Activity:Fire("in", "cmd " .. name, 0)
+	if name == "ping" then
+		ack(id, true)
+	elseif name == "refresh_inventory" then
+		local res = callProvider()
+		if res then
+			applyProvider(res)
+		end
+		S.needFull = true
+		ack(id, true)
+	else
+		local fn = S.commands[name] or S.commands.custom
+		if fn then
+			local ok, err = Util.safe("Command " .. name, fn, cmd.args or {}, name)
+			ack(id, ok, ok and nil or tostring(err))
+		else
+			ack(id, false, "no handler for " .. name)
+		end
+	end
+end
+
+local function onServerMessage(data, welcomed)
+	if type(data) ~= "table" then
+		return
+	end
+	S.lastReply = os.time()
+	if data.type == "welcome" then
+		local hb = tonumber(data.heartbeatSec)
+		if hb then
+			S.heartbeatSec = math.clamp(hb, 5, 120)
+		end
+		if welcomed then
+			welcomed()
+		end
+	elseif data.type == "cmd" then
+		task.spawn(handleCommand, data)
+	end
+	Activity:Fire("in", tostring(data.type or "?"), 0)
+end
+
+local function heartbeatTick()
+	if os.clock() >= S.hbDue then
+		S.needHb = true
+		S.hbDue = os.clock() + S.heartbeatSec
+		S.fileDirty = true
+	end
+	if os.clock() - S.lastFull >= Link.FullEverySec and S.provider then
+		local res = callProvider()
+		if res then
+			applyProvider(res)
+		end
+		S.needFull = true
+	end
+end
+
+local function alive(session)
+	return S.running and S.session == session and not State.Destroyed
+end
+
+local function badToken(port)
+	if not Env.request then
+		return false
+	end
+	local code = Transports.post(port, Link.Config.Token, "[]")
+	return code == 401
+end
+
+local function runWebSocket(session, port)
+	local welcomed, closed = false, false
+	local closeCode, closeReason = nil, nil
+	local conn = Transports.websocket(port, {
+		message = function(text)
+			onServerMessage(Util.unjson(text), function()
+				welcomed = true
+			end)
+		end,
+		close = function(code, reason)
+			closed = true
+			closeCode = code
+			closeReason = reason and tostring(reason) or nil
+		end,
+	})
+	if not conn then
+		return "unavailable"
+	end
+	S.conn = conn
+	local hello = Protocol.encode(helloMsg())
+	if not hello or not conn.send(hello) then
+		conn.close()
+		return "unavailable"
+	end
+	recordSent({ type = "hello" }, #hello)
+	local deadline = os.clock() + 5
+	while not welcomed and not closed and os.clock() < deadline and alive(session) do
+		task.wait(0.05)
+	end
+	if not welcomed then
+		conn.close()
+		S.conn = nil
+		if closeCode == 4401 or badToken(port) then
+			return "stop", "Bad token: copy the token from Arawad, Developer, Script Link"
+		end
+		if closeCode == 4409 then
+			return "stop", "Another client took over this account"
+		end
+		return "unavailable"
+	end
+	markResync()
+	S.hbDue = 0
+	setState("Linked", "WebSocket", nil)
+	while alive(session) and not closed and conn.open do
+		heartbeatTick()
+		local batch = nextBatch(takeTokens())
+		for _, msg in ipairs(batch) do
+			local text, err = Protocol.encode(msg)
+			if text then
+				if not conn.send(text) then
+					break
+				end
+				spend(1)
+				recordSent(msg, #text)
+			else
+				Activity:Fire("error", tostring(err), 0)
+			end
+		end
+		task.wait(0.05)
+	end
+	conn.close()
+	S.conn = nil
+	if not alive(session) then
+		return "stop"
+	end
+	if closeCode == 4401 then
+		return "stop", "Bad token: the token was changed in Arawad"
+	end
+	if closeCode == 4409 or (closeReason and string.find(string.lower(closeReason), "replaced", 1, true)) then
+		return "stop", "Another client took over this account"
+	end
+	return "reset"
+end
+
+local function runHttp(session, port)
+	local hello = Protocol.encode({ helloMsg() })
+	local code, data = Transports.post(port, Link.Config.Token, hello)
+	if code == 401 then
+		return "stop", "Bad token: copy the token from Arawad, Developer, Script Link"
+	end
+	if code ~= 200 then
+		return "unavailable"
+	end
+	recordSent({ type = "hello" }, #hello)
+	S.lastReply = os.time()
+	if type(data) == "table" and type(data.commands) == "table" then
+		for _, cmd in ipairs(data.commands) do
+			task.spawn(handleCommand, cmd)
+		end
+	end
+	markResync()
+	S.hbDue = 0
+	setState("Linked", "HTTP", nil)
+	while alive(session) do
+		heartbeatTick()
+		local batch = nextBatch(takeTokens())
+		if #batch > 0 then
+			local text, err = Protocol.encode(batch)
+			if not text then
+				Activity:Fire("error", tostring(err), 0)
+			else
+				local c, d = Transports.post(port, Link.Config.Token, text)
+				if c == 401 then
+					return "stop", "Bad token: the token was changed in Arawad"
+				end
+				if c ~= 200 then
+					return "reset"
+				end
+				spend(#batch)
+				S.lastReply = os.time()
+				for _, msg in ipairs(batch) do
+					recordSent(msg, math.floor(#text / #batch))
+				end
+				if type(d) == "table" and type(d.commands) == "table" then
+					for _, cmd in ipairs(d.commands) do
+						task.spawn(handleCommand, cmd)
+					end
+				end
+			end
+		end
+		task.wait(1)
+	end
+	return "stop"
+end
+
+local function preferredBefore(name)
+	for _, t in ipairs(Link.Config.Transports) do
+		if t == name then
+			return false
+		end
+		if (t == "WebSocket" and Env.wsConnect) or (t == "HTTP" and Env.request) then
+			return true
+		end
+	end
+	return false
+end
+
+local function runFile(session, port)
+	if not Env.writefile then
+		return "unavailable"
+	end
+	markResync()
+	S.hbDue = 0
+	setState("Linked", "File", nil)
+	local lastWrite = 0
+	local lastProbe = os.clock()
+	while alive(session) do
+		heartbeatTick()
+		if S.fileDirty and os.clock() - lastWrite >= 2 then
+			lastWrite = os.clock()
+			S.fileDirty = false
+			local messages = { helloMsg(), statusMsg(), hbMsg() }
+			for _, m in ipairs(fullMsgs()) do
+				table.insert(messages, m)
+			end
+			S.others = {}
+			S.needFull, S.needStatus, S.needHb = false, false, false
+			clearDelta()
+			local text = Util.json({ messages = messages })
+			if text then
+				local ok, err = Transports.writeFile(Link.Config.FileFolder, userId(), text)
+				if ok then
+					recordSent({ type = "file" }, #text)
+				else
+					Activity:Fire("error", tostring(err), 0)
+				end
+			end
+		end
+		if os.clock() - lastProbe > 30 and preferredBefore("File") then
+			lastProbe = os.clock()
+			if Transports.ping(port) == true then
+				return "reset"
+			end
+		end
+		task.wait(0.5)
+	end
+	return "stop"
+end
+
+local function connectOnce(session)
+	local port = tonumber(Link.Config.Port) or 47890
+	local pingOk, pingErr = Transports.ping(port)
+	for _, name in ipairs(Link.Config.Transports) do
+		if not alive(session) then
+			return "stop"
+		end
+		local result, reason = "unavailable", nil
+		if name == "WebSocket" and Env.wsConnect and pingOk ~= false then
+			result, reason = runWebSocket(session, port)
+		elseif name == "HTTP" and Env.request and pingOk == true then
+			result, reason = runHttp(session, port)
+		elseif name == "File" and Env.writefile then
+			result, reason = runFile(session, port)
+		end
+		if result ~= "unavailable" then
+			return result, reason
+		end
+	end
+	return "retry", pingErr or "no transport could reach Arawad"
+end
+
+local function runner(session)
+	local backoff = 1
+	while alive(session) do
+		setState("Connecting", nil, S.error)
+		local result, reason = connectOnce(session)
+		if not alive(session) then
+			break
+		end
+		if result == "stop" then
+			S.running = false
+			setState("Error", nil, reason or "stopped")
+			notify(reason or "Link stopped", "error")
+			break
+		end
+		if result == "reset" then
+			backoff = 1
+		end
+		setState("Connecting", nil, reason or "reconnecting")
+		local waitUntil = os.clock() + backoff
+		while alive(session) and os.clock() < waitUntil do
+			task.wait(0.25)
+		end
+		backoff = math.min(backoff * 2, 30)
+	end
+end
+
+function Link:Configure(cfg)
+	if type(cfg) ~= "table" then
+		return self
+	end
+	local c = self.Config
+	if cfg.Token ~= nil then
+		c.Token = Protocol.str(cfg.Token, 128)
+	end
+	if cfg.Port ~= nil then
+		local p = tonumber(cfg.Port)
+		if p and p >= 1 and p <= 65535 then
+			c.Port = math.floor(p)
+		end
+	end
+	if type(cfg.Transports) == "table" then
+		local list = {}
+		for _, t in ipairs(cfg.Transports) do
+			if t == "WebSocket" or t == "HTTP" or t == "File" then
+				table.insert(list, t)
+			end
+		end
+		c.Transports = list
+	end
+	if cfg.FileFolder ~= nil then
+		c.FileFolder = tostring(cfg.FileFolder)
+	end
+	if cfg.ScriptName ~= nil then
+		c.ScriptName = tostring(cfg.ScriptName)
+	end
+	if cfg.ScriptVersion ~= nil then
+		c.ScriptVersion = tostring(cfg.ScriptVersion)
+	end
+	if cfg.HeartbeatSec ~= nil then
+		c.HeartbeatSec = math.clamp(tonumber(cfg.HeartbeatSec) or 15, 5, 120)
+		S.heartbeatSec = c.HeartbeatSec
+	end
+	if cfg.AutoStatus ~= nil then
+		self.AutoStatus = cfg.AutoStatus == true
+	end
+	return self
+end
+
+function Link:Start()
+	if S.running then
+		return true
+	end
+	if self.Config.Token == "" then
+		setState("Error", nil, "No token set")
+		notify("Set the Arawad token first (Developer, Script Link, Copy).", "warning")
+		warn("[ArawadUI] Arawad Link: no token set")
+		return false
+	end
+	if #self.Config.Transports == 0 then
+		setState("Error", nil, "No transport enabled")
+		notify("Enable at least one transport.", "warning")
+		return false
+	end
+	Perf.start()
+	S.running = true
+	S.session = S.session + 1
+	S.heartbeatSec = self.Config.HeartbeatSec
+	S.error = nil
+	local session = S.session
+	if not S.leaveConn and Env.Players then
+		local ok, c = pcall(function()
+			return Env.Players.PlayerRemoving:Connect(function(p)
+				if p == Env.localPlayer() then
+					Link:Stop("left")
+				end
+			end)
+		end)
+		if ok then
+			S.leaveConn = c
+		end
+	end
+	task.spawn(runner, session)
+	return true
+end
+
+function Link:Stop(reason)
+	local wasRunning = S.running
+	S.running = false
+	S.session = S.session + 1
+	local conn = S.conn
+	S.conn = nil
+	if wasRunning then
+		local bye = Protocol.encode(Protocol.envelope("bye", { reason = Protocol.str(reason or "stopped", Protocol.MaxText) }, userId()))
+		local transport = S.transport
+		local port = self.Config.Port
+		local token = self.Config.Token
+		task.spawn(function()
+			if bye and transport == "WebSocket" and conn and conn.open then
+				conn.send(bye)
+			elseif bye and transport == "HTTP" then
+				Transports.post(port, token, bye)
+			end
+			if conn then
+				conn.close()
+			end
+		end)
+	elseif conn then
+		conn.close()
+	end
+	setState("Disconnected", nil, nil)
+	return self
+end
+
+function Link:Restart()
+	self:Stop("restart")
+	return self:Start()
+end
+
+function Link:Destroy()
+	self:Stop("unload")
+	if S.watchThread then
+		pcall(task.cancel, S.watchThread)
+		S.watchThread = nil
+	end
+	if S.leaveConn then
+		S.leaveConn:Disconnect()
+		S.leaveConn = nil
+	end
+end
+
+function Link:IsConnected()
+	return S.state == "Linked"
+end
+
+function Link:GetState()
+	return S.state
+end
+
+function Link:GetError()
+	return S.error
+end
+
+function Link:GetTransport()
+	return S.transport
+end
+
+function Link:GetStats()
+	return {
+		State = S.state,
+		Transport = S.transport,
+		Error = S.error,
+		PerMinute = #S.sentTimes,
+		LastReply = S.lastReply,
+		Heartbeat = S.heartbeatSec,
+	}
+end
+
+function Link:OnState(fn)
+	local handle = StateChanged:Connect(fn)
+	Util.safe("Link state", fn, S.state, S.error)
+	return handle
+end
+
+function Link:OnActivity(fn)
+	return Activity:Connect(fn)
+end
+
+function Link:Ping()
+	return Transports.ping(tonumber(self.Config.Port) or 47890)
+end
+
+function Link:TestConnection()
+	local port = tonumber(self.Config.Port) or 47890
+	local ok, info = Transports.ping(port)
+	if ok ~= true then
+		return false, tostring(info)
+	end
+	if self.Config.Token == "" then
+		return false, "Arawad found on port " .. port .. ", but no token is set"
+	end
+	local text = Protocol.encode({ helloMsg() })
+	local code = Transports.post(port, self.Config.Token, text)
+	if code == 401 then
+		return false, "Arawad rejected the token"
+	end
+	if code == 404 then
+		return true, "Arawad found, HTTP transport is off in Arawad (WebSocket may still work)"
+	end
+	if code ~= 200 then
+		return false, "hello failed with HTTP " .. tostring(code)
+	end
+	return true, "Arawad found on port " .. port .. " and the token works"
+end
+
+function Link:SetStatus(opts)
+	if type(opts) ~= "table" then
+		return self
+	end
+	if opts.State ~= nil then
+		S.status.state = opts.State
+	end
+	if opts.Text ~= nil then
+		S.status.text = opts.Text
+	end
+	if opts.Color ~= nil then
+		S.status.color = opts.Color
+	end
+	if opts.Progress ~= nil then
+		S.status.progress = opts.Progress
+	end
+	if opts.Progress == false then
+		S.status.progress = nil
+	end
+	if type(opts.Fields) == "table" then
+		S.fields = {}
+		for _, f in ipairs(opts.Fields) do
+			local clean = Protocol.field(f)
+			if clean and #S.fields < 24 then
+				table.insert(S.fields, clean)
+			end
+		end
+	end
+	S.needStatus = true
+	S.fileDirty = true
+	return self
+end
+
+function Link:SetField(label, value, color, icon)
+	local clean = Protocol.field({ label = label, value = value, color = color, icon = icon })
+	for i, f in ipairs(S.fields) do
+		if f.label == clean.label then
+			S.fields[i] = clean
+			S.needStatus = true
+			S.fileDirty = true
+			return self
+		end
+	end
+	if #S.fields < 24 then
+		table.insert(S.fields, clean)
+	end
+	S.needStatus = true
+	S.fileDirty = true
+	return self
+end
+
+function Link:RemoveField(label)
+	local key = Protocol.str(label, Protocol.MaxName)
+	for i, f in ipairs(S.fields) do
+		if f.label == key then
+			table.remove(S.fields, i)
+			break
+		end
+	end
+	S.needStatus = true
+	S.fileDirty = true
+	return self
+end
+
+function Link:SetCurrency(id, name, amount, extra)
+	local cur = Protocol.currency(id, name, amount, extra)
+	if cur.id == "" then
+		return self
+	end
+	for i, c in ipairs(S.currencies) do
+		if c.id == cur.id then
+			if c.amount == cur.amount and c.name == cur.name then
+				return self
+			end
+			S.currencies[i] = cur
+			S.delta.currencies = true
+			S.delta.any = true
+			S.fileDirty = true
+			return self
+		end
+	end
+	table.insert(S.currencies, cur)
+	S.delta.currencies = true
+	S.delta.any = true
+	S.fileDirty = true
+	return self
+end
+
+function Link:SetInventory(items, opts)
+	opts = opts or {}
+	applyProvider({ Items = items, Categories = opts.Categories, Currencies = opts.Currencies })
+	S.needFull = true
+	S.fileDirty = true
+	return self
+end
+
+function Link:UpsertItems(items)
+	for _, it in ipairs(Protocol.items(items)) do
+		if not S.items[it.id] then
+			table.insert(S.order, it.id)
+		end
+		S.items[it.id] = it
+		S.delta.upsert[it.id] = true
+		S.delta.remove[it.id] = nil
+		S.delta.any = true
+	end
+	S.fileDirty = true
+	return self
+end
+
+function Link:RemoveItems(ids)
+	for _, raw in ipairs(type(ids) == "table" and ids or { ids }) do
+		local id = Protocol.str(raw, Protocol.MaxName)
+		if S.items[id] then
+			S.items[id] = nil
+			for i, x in ipairs(S.order) do
+				if x == id then
+					table.remove(S.order, i)
+					break
+				end
+			end
+			S.delta.remove[id] = true
+			S.delta.upsert[id] = nil
+			S.delta.any = true
+		end
+	end
+	S.fileDirty = true
+	return self
+end
+
+function Link:SetInventoryProvider(fn)
+	S.provider = type(fn) == "function" and fn or nil
+	return self
+end
+
+function Link:RefreshInventory()
+	local res = callProvider()
+	if res then
+		applyProvider(res)
+	end
+	S.needFull = true
+	S.fileDirty = true
+	return self
+end
+
+local function same(a, b)
+	return Util.json(a) == Util.json(b)
+end
+
+function Link:WatchInventory(intervalSec)
+	if S.watchThread then
+		pcall(task.cancel, S.watchThread)
+		S.watchThread = nil
+	end
+	local interval = math.max(tonumber(intervalSec) or 5, 1)
+	S.watchThread = task.spawn(function()
+		local res = callProvider()
+		if res then
+			applyProvider(res)
+			S.needFull = true
+		end
+		while not State.Destroyed do
+			task.wait(interval)
+			local fresh = callProvider()
+			if type(fresh) == "table" then
+				local items = Protocol.items(fresh.Items or fresh.items or {})
+				local seen = {}
+				local changed = {}
+				for _, it in ipairs(items) do
+					seen[it.id] = true
+					if not S.items[it.id] or not same(S.items[it.id], it) then
+						table.insert(changed, it)
+					end
+				end
+				local removed = {}
+				for id in pairs(S.items) do
+					if not seen[id] then
+						table.insert(removed, id)
+					end
+				end
+				if #changed > 0 then
+					Link:UpsertItems(changed)
+				end
+				if #removed > 0 then
+					Link:RemoveItems(removed)
+				end
+				local cats = fresh.Categories or fresh.categories
+				if cats and not same(Protocol.categories(cats), S.categories) then
+					S.categories = Protocol.categories(cats)
+					S.needFull = true
+				end
+				for _, c in ipairs(fresh.Currencies or fresh.currencies or {}) do
+					if type(c) == "table" then
+						Link:SetCurrency(c.id or c.Id, c.name or c.Name, c.amount or c.Amount, c)
+					end
+				end
+				if os.clock() - S.lastFull >= Link.FullEverySec then
+					S.needFull = true
+				end
+			end
+		end
+	end)
+	return self
+end
+
+function Link:Event(name, text, opts)
+	opts = opts or {}
+	local data = {}
+	if type(opts.Data) == "table" then
+		data = Protocol.meta(opts.Data)
+	end
+	pushOther(Protocol.envelope("event", {
+		name = Protocol.str(name, Protocol.MaxName),
+		text = Protocol.str(text, Protocol.MaxText),
+		color = Protocol.color(opts.Color),
+		notify = opts.Notify == true,
+		data = data,
+	}, userId()))
+	return self
+end
+
+function Link:Log(level, text)
+	pushOther(Protocol.envelope("log", { level = Protocol.str(level or "info", 10), text = Protocol.str(text, Protocol.MaxText) }, userId()))
+	return self
+end
+
+function Link:OnCommand(name, fn)
+	if type(name) == "string" and type(fn) == "function" then
+		S.commands[name] = fn
+	end
+	return self
+end
+
+function Link:SetHeartbeatInterval(sec)
+	S.heartbeatSec = math.clamp(tonumber(sec) or 15, 5, 120)
+	self.Config.HeartbeatSec = S.heartbeatSec
+	return self
+end
+
+return Link
+end
+
+__modules["Link/Protocol"] = function(...)
+local import = ...
+local Env = import("Env")
+local Util = import("Util")
+
+local Protocol = {
+	Version = 1,
+	MaxName = 100,
+	MaxText = 300,
+	MaxBytes = 1024 * 1024,
+	SplitBytes = 900 * 1024,
+}
+
+local NAMED = { gray = true, grey = true, green = true, blue = true, purple = true, amber = true, red = true, cyan = true, pink = true }
+
+function Protocol.str(v, max)
+	if v == nil then
+		return ""
+	end
+	local s = tostring(v)
+	s = string.gsub(s, "%c", "")
+	s = string.gsub(s, "^%s+", "")
+	s = string.gsub(s, "%s+$", "")
+	return Util.utf8sub(s, max or Protocol.MaxText)
+end
+
+function Protocol.num(v)
+	local n = tonumber(v)
+	if n == nil or n ~= n or n == math.huge or n == -math.huge then
+		return 0
+	end
+	return n
+end
+
+function Protocol.int(v, default)
+	local n = tonumber(v)
+	if n == nil or n ~= n or n == math.huge or n == -math.huge then
+		return default or 0
+	end
+	return math.floor(n + 0.5)
+end
+
+function Protocol.color(c)
+	if typeof(c) == "Color3" then
+		return "#" .. string.upper(c:ToHex())
+	end
+	if type(c) ~= "string" then
+		return ""
+	end
+	local lower = string.lower(c)
+	if NAMED[lower] then
+		return lower
+	end
+	if string.match(c, "^#%x%x%x%x%x%x$") then
+		return string.upper(c)
+	end
+	return ""
+end
+
+function Protocol.meta(m)
+	local out = {}
+	if type(m) ~= "table" then
+		return out
+	end
+	local n = 0
+	for k, v in pairs(m) do
+		if n >= 32 then
+			break
+		end
+		local key = Protocol.str(k, Protocol.MaxName)
+		if key ~= "" then
+			if type(v) == "number" then
+				out[key] = Protocol.num(v)
+				n = n + 1
+			elseif type(v) == "string" or type(v) == "boolean" then
+				out[key] = Protocol.str(v, Protocol.MaxText)
+				n = n + 1
+			end
+		end
+	end
+	return out
+end
+
+function Protocol.item(it)
+	if type(it) ~= "table" then
+		return nil
+	end
+	local id = Protocol.str(it.id or it.Id or it.ID, Protocol.MaxName)
+	if id == "" then
+		return nil
+	end
+	local out = {
+		id = id,
+		name = Protocol.str(it.name or it.Name or id, Protocol.MaxName),
+		count = Protocol.int(it.count or it.Count, 1),
+	}
+	local category = it.category or it.Category
+	if category ~= nil then
+		out.category = Protocol.str(category, Protocol.MaxName)
+	end
+	local rarity = it.rarity or it.Rarity
+	if rarity ~= nil then
+		out.rarity = Protocol.str(rarity, 40)
+	end
+	local asset = it.assetId or it.AssetId
+	if tonumber(asset) and tonumber(asset) > 0 then
+		out.assetId = Protocol.int(asset)
+	end
+	local icon = it.iconUrl or it.IconUrl
+	if type(icon) == "string" and string.find(string.lower(icon), "^https://") then
+		out.iconUrl = Protocol.str(icon, Protocol.MaxText)
+	end
+	local color = it.color or it.Color
+	if color ~= nil then
+		local c = Protocol.color(color)
+		if c ~= "" then
+			out.color = c
+		end
+	end
+	local meta = it.meta or it.Meta
+	if type(meta) == "table" then
+		out.meta = Protocol.meta(meta)
+	end
+	return out
+end
+
+function Protocol.items(list)
+	local out = {}
+	local seen = {}
+	if type(list) ~= "table" then
+		return out
+	end
+	for _, it in ipairs(list) do
+		local clean = Protocol.item(it)
+		if clean and not seen[clean.id] then
+			seen[clean.id] = true
+			table.insert(out, clean)
+		end
+	end
+	return out
+end
+
+function Protocol.currency(id, name, amount, extra)
+	local out = {
+		id = Protocol.str(id, Protocol.MaxName),
+		name = Protocol.str(name or id, Protocol.MaxName),
+		amount = Protocol.num(amount),
+	}
+	if type(extra) == "table" then
+		local asset = tonumber(extra.assetId or extra.AssetId)
+		if asset and asset > 0 then
+			out.assetId = Protocol.int(asset)
+		end
+		local icon = extra.iconUrl or extra.IconUrl
+		if type(icon) == "string" and string.find(string.lower(icon), "^https://") then
+			out.iconUrl = Protocol.str(icon, Protocol.MaxText)
+		end
+	end
+	return out
+end
+
+function Protocol.category(c)
+	if type(c) == "string" then
+		return { id = Protocol.str(c, Protocol.MaxName), name = Protocol.str(c, Protocol.MaxName) }
+	end
+	if type(c) ~= "table" then
+		return nil
+	end
+	local id = Protocol.str(c.id or c.Id, Protocol.MaxName)
+	if id == "" then
+		return nil
+	end
+	return { id = id, name = Protocol.str(c.name or c.Name or id, Protocol.MaxName) }
+end
+
+function Protocol.categories(list)
+	local out = {}
+	for _, c in ipairs(type(list) == "table" and list or {}) do
+		local clean = Protocol.category(c)
+		if clean then
+			table.insert(out, clean)
+		end
+	end
+	return out
+end
+
+function Protocol.field(f)
+	if type(f) ~= "table" then
+		return nil
+	end
+	return {
+		label = Protocol.str(f.label or f.Label, Protocol.MaxName),
+		value = Protocol.str(f.value or f.Value, Protocol.MaxName),
+		color = Protocol.color(f.color or f.Color),
+		icon = Protocol.str(f.icon or f.Icon, 40),
+	}
+end
+
+function Protocol.envelope(kind, fields, userId)
+	local msg = {
+		v = Protocol.Version,
+		type = kind,
+		userId = userId,
+		t = Env.now(),
+	}
+	if type(fields) == "table" then
+		for k, v in pairs(fields) do
+			msg[k] = v
+		end
+	end
+	return msg
+end
+
+function Protocol.encode(msg)
+	local text, err = Util.json(msg)
+	if not text then
+		return nil, "JSON encode failed: " .. tostring(err)
+	end
+	if #text > Protocol.MaxBytes then
+		return nil, "message larger than 1 MB"
+	end
+	return text
+end
+
+function Protocol.splitFull(fields, userId)
+	local items = fields.items or {}
+	local base = {}
+	for k, v in pairs(fields) do
+		if k ~= "items" then
+			base[k] = v
+		end
+	end
+	base.mode = "full"
+	base.items = items
+	local whole = Util.json(Protocol.envelope("inventory", base, userId))
+	if whole and #whole <= Protocol.SplitBytes then
+		return { Protocol.envelope("inventory", base, userId) }
+	end
+	local out = {}
+	local chunk, size = {}, 0
+	local first = true
+	local function flush()
+		if #chunk == 0 and not first then
+			return
+		end
+		if first then
+			local f = {}
+			for k, v in pairs(base) do
+				f[k] = v
+			end
+			f.items = chunk
+			table.insert(out, Protocol.envelope("inventory", f, userId))
+			first = false
+		else
+			table.insert(out, Protocol.envelope("inventory", { mode = "delta", upsert = chunk }, userId))
+		end
+		chunk, size = {}, 0
+	end
+	for _, it in ipairs(items) do
+		local s = Util.json(it)
+		local n = s and #s or 0
+		if size + n > Protocol.SplitBytes - 4096 and #chunk > 0 then
+			flush()
+		end
+		table.insert(chunk, it)
+		size = size + n + 1
+	end
+	flush()
+	return out
+end
+
+return Protocol
+end
+
+__modules["Link/Transports"] = function(...)
+local import = ...
+local Env = import("Env")
+local Util = import("Util")
+
+local Transports = {}
+
+function Transports.ping(port)
+	if not Env.request then
+		return nil, "no request function"
+	end
+	local res, err = Env.httpRequest({ Url = "http://127.0.0.1:" .. tostring(port) .. "/api/ping", Method = "GET" })
+	if not res then
+		return false, err
+	end
+	if tonumber(res.StatusCode) ~= 200 then
+		return false, "ping returned HTTP " .. tostring(res.StatusCode)
+	end
+	local data = Util.unjson(res.Body)
+	if type(data) == "table" and data.ok == true and data.app == "arawad" then
+		return true, data
+	end
+	return false, "port " .. tostring(port) .. " is not Arawad"
+end
+
+function Transports.post(port, token, body)
+	if not Env.request then
+		return nil, "no request function"
+	end
+	local res, err = Env.httpRequest({
+		Url = "http://127.0.0.1:" .. tostring(port) .. "/api/message",
+		Method = "POST",
+		Headers = { ["Content-Type"] = "application/json", ["X-Arawad-Token"] = token },
+		Body = body,
+	})
+	if not res then
+		return nil, err
+	end
+	local code = tonumber(res.StatusCode) or 0
+	return code, Util.unjson(res.Body)
+end
+
+function Transports.websocket(port, handlers)
+	if not Env.wsConnect then
+		return nil, "WebSocket is not available"
+	end
+	local ok, ws = pcall(Env.wsConnect, "ws://127.0.0.1:" .. tostring(port) .. "/ws")
+	if not ok or not ws then
+		return nil, "WebSocket connect failed: " .. tostring(ws)
+	end
+	local conn = { socket = ws, open = true, connections = {} }
+	local function hook(signalName, fn)
+		local signal = ws[signalName]
+		if signal == nil then
+			return
+		end
+		local hooked, c = pcall(function()
+			return signal:Connect(fn)
+		end)
+		if hooked and c then
+			table.insert(conn.connections, c)
+		end
+	end
+	hook("OnMessage", function(msg)
+		Util.safe("Link", handlers.message, tostring(msg))
+	end)
+	hook("OnClose", function(code, reason)
+		if conn.open then
+			conn.open = false
+			Util.safe("Link", handlers.close, tonumber(code), reason)
+		end
+	end)
+	function conn.send(text)
+		if not conn.open then
+			return false
+		end
+		local sent, err = pcall(function()
+			ws:Send(text)
+		end)
+		if not sent then
+			conn.open = false
+			Util.safe("Link", handlers.close, nil, tostring(err))
+		end
+		return sent
+	end
+	function conn.close()
+		conn.open = false
+		for _, c in ipairs(conn.connections) do
+			pcall(function()
+				c:Disconnect()
+			end)
+		end
+		pcall(function()
+			ws:Close()
+		end)
+	end
+	return conn
+end
+
+function Transports.writeFile(folder, userId, text)
+	if not Env.writefile then
+		return false, "writefile is not available"
+	end
+	return Env.write(tostring(folder) .. "/" .. tostring(userId) .. ".json", text)
+end
+
+return Transports
+end
+
+__modules["LinkTab"] = function(...)
+local import = ...
+local Util = import("Util")
+local Config = import("Config")
+local Link = import("Link/Core")
+
+local LinkTab = {}
+
+local ORDER = { "WebSocket", "HTTP", "File" }
+
+function LinkTab.build(window, opts)
+	local saved = Config.readUi()
+	if type(saved.link) == "table" then
+		Link:Configure({
+			Token = saved.link.token,
+			Port = saved.link.port,
+			Transports = saved.link.transports,
+			HeartbeatSec = saved.link.heartbeat,
+		})
+	end
+	local cfg = Link.Config
+	local tab = window:AddTab({
+		Name = opts.Name or "Arawad Link",
+		Icon = opts.Icon,
+		Group = opts.Group,
+	})
+
+	local function persist()
+		Config.writeUi({
+			link = {
+				token = cfg.Token,
+				port = cfg.Port,
+				transports = cfg.Transports,
+				heartbeat = cfg.HeartbeatSec,
+			},
+		})
+	end
+
+	local statusSection = tab:AddSection({
+		Title = "Status",
+		Description = "Connection to the Arawad Launcher running on this PC.",
+		Icon = opts.StatusIcon,
+	})
+	local banner = statusSection:AddBanner({ Text = "Disconnected", Type = "info" })
+	statusSection:AddStatStrip({
+		Items = {
+			{ Label = "State", Getter = function()
+				return Link:GetState()
+			end },
+			{ Label = "Transport", Getter = function()
+				return Link:GetTransport() or "-"
+			end },
+			{ Label = "Sent per minute", Getter = function()
+				return Link:GetStats().PerMinute
+			end },
+			{ Label = "Last reply", Getter = function()
+				local t = Link:GetStats().LastReply
+				if not t then
+					return "never"
+				end
+				local ago = os.time() - t
+				if ago < 60 then
+					return tostring(ago) .. "s ago"
+				end
+				return tostring(math.floor(ago / 60)) .. "m ago"
+			end },
+		},
+	})
+
+	local settings = tab:AddSection({
+		Title = "Connection",
+		Description = "Copy the token from Arawad: Developer, Script Link, Token.",
+		Icon = opts.SettingsIcon,
+	})
+	settings:AddInput({
+		Title = "Token",
+		Description = "Kept on this PC only. Paste it here.",
+		Masked = true,
+		Width = 220,
+		Placeholder = "Paste token",
+		Default = cfg.Token,
+		Flag = "ArawadLink_Token",
+		Callback = function(v)
+			Link:Configure({ Token = v })
+			persist()
+		end,
+	})
+	settings:AddInput({
+		Title = "Port",
+		Description = "Default 47890. Arawad shows the port it uses.",
+		Numeric = true,
+		Integer = true,
+		Min = 1,
+		Max = 65535,
+		Width = 110,
+		Default = cfg.Port,
+		Flag = "ArawadLink_Port",
+		Callback = function(v)
+			Link:Configure({ Port = v })
+			persist()
+		end,
+	})
+	local enabled = {}
+	for _, t in ipairs(ORDER) do
+		enabled[t] = table.find(cfg.Transports, t) ~= nil
+	end
+	local function applyTransports()
+		local list = {}
+		for _, t in ipairs(ORDER) do
+			if enabled[t] then
+				table.insert(list, t)
+			end
+		end
+		Link:Configure({ Transports = list })
+		persist()
+	end
+	local descriptions = {
+		WebSocket = "Fastest, receives commands such as Refresh right away.",
+		HTTP = "Works when the executor has no WebSocket.",
+		File = "Writes arawad_link/<userId>.json for Arawad watched folders.",
+	}
+	for _, t in ipairs(ORDER) do
+		settings:AddToggle({
+			Title = t,
+			Description = descriptions[t],
+			Default = enabled[t],
+			Flag = "ArawadLink_" .. t,
+			Callback = function(v)
+				enabled[t] = v
+				applyTransports()
+			end,
+		})
+	end
+	settings:AddSlider({
+		Title = "Heartbeat interval",
+		Description = "Arawad's welcome message can change this.",
+		Min = 5,
+		Max = 120,
+		Step = 1,
+		Suffix = "s",
+		Default = cfg.HeartbeatSec,
+		Flag = "ArawadLink_Heartbeat",
+		Callback = function(v)
+			Link:SetHeartbeatInterval(v)
+			persist()
+		end,
+	})
+	local log
+	settings:AddButton({
+		Title = "Test Connection",
+		Description = "Pings Arawad and checks the token.",
+		ButtonText = "Test Connection",
+		Callback = function()
+			task.spawn(function()
+				local ok, text = Link:TestConnection()
+				window:Notify({ Title = "Arawad Link", Text = text, Type = ok and "success" or "error" })
+				if log then
+					log:Append("test: " .. text, ok and "green" or "red")
+				end
+			end)
+		end,
+	})
+	settings:AddButton({
+		Title = "Reconnect",
+		Description = "Starts the link, or restarts it with the settings above.",
+		ButtonText = "Reconnect",
+		Style = "Primary",
+		Callback = function()
+			Link:Restart()
+		end,
+	})
+	settings:AddButton({
+		Title = "Disconnect",
+		Description = "Sends bye and stops sending.",
+		ButtonText = "Disconnect",
+		Style = "Danger",
+		Callback = function()
+			Link:Stop("stopped by user")
+		end,
+	})
+
+	local activity = tab:AddSection({ Title = "Activity", Description = "Recent messages. The token is never shown.", Icon = opts.ActivityIcon })
+	log = activity:AddLogBox({ Max = 200, Height = 180 })
+
+	tab.Maid:Give(Link:OnState(function(state, err)
+		local kind = state == "Linked" and "success" or (state == "Connecting" and "warning" or (state == "Error" and "error" or "info"))
+		local text = state
+		if state == "Linked" then
+			text = "Linked via " .. tostring(Link:GetTransport())
+		elseif err then
+			text = state .. ": " .. tostring(err)
+		end
+		banner:SetType(kind)
+		banner:SetText(text)
+	end))
+	tab.Maid:Give(Link:OnActivity(function(direction, kind, size)
+		if not log then
+			return
+		end
+		if direction == "out" then
+			log:Append("out  " .. tostring(kind) .. "  " .. tostring(size) .. " B", "text_secondary")
+		elseif direction == "in" then
+			log:Append("in   " .. tostring(kind), "blue")
+		elseif direction == "error" then
+			log:Append("error " .. tostring(kind), "red")
+		else
+			log:Append(tostring(kind), "amber")
+		end
+	end))
+	if opts.AutoStart ~= false and cfg.Token ~= "" then
+		Link:Start()
+	end
+	Util.safe("Link tab", opts.OnBuilt, tab)
+	return tab
+end
+
+return LinkTab
+end
+
+__modules["Logo"] = function(...)
+local import = ...
+local Env = import("Env")
+local State = import("State")
+local Base64 = import("Base64")
+
+local Logo = { MaxBytes = 2 * 1024 * 1024 }
+
+local PNG_SIGNATURE = string.char(0x89, 0x50, 0x4E, 0x47)
+
+function Logo.isPng(data)
+	return type(data) == "string" and #data > 24 and string.sub(data, 1, 4) == PNG_SIGNATURE
+end
+
+function Logo.size(data)
+	if not Logo.isPng(data) then
+		return nil
+	end
+	local function u32(i)
+		local a, b, c, d = string.byte(data, i, i + 3)
+		return ((a * 256 + b) * 256 + c) * 256 + d
+	end
+	local w, h = u32(17), u32(21)
+	if w <= 0 or h <= 0 then
+		return nil
+	end
+	return w, h
+end
+
+local function display(path, data)
+	if not Env.getcustomasset then
+		return nil, "getcustomasset is not available"
+	end
+	local ok, asset = pcall(Env.getcustomasset, path)
+	if not ok or type(asset) ~= "string" or asset == "" then
+		return nil, "getcustomasset failed: " .. tostring(asset)
+	end
+	local w, h = Logo.size(data or Env.read(path) or "")
+	return { Image = asset, Width = w, Height = h }
+end
+
+local function store(path, versionPath, version, data)
+	if not Env.hasFiles then
+		return false, "file functions are not available"
+	end
+	local ok, err = Env.write(path, data)
+	if not ok then
+		return false, err
+	end
+	Env.write(versionPath, version)
+	return true
+end
+
+local function asAsset(v)
+	if type(v) == "number" then
+		return "rbxassetid://" .. tostring(v)
+	end
+	if type(v) == "string" and (string.find(v, "^rbxassetid://") or string.find(v, "^rbxasset://")) then
+		return v
+	end
+	if type(v) == "string" and string.match(v, "^%d+$") then
+		return "rbxassetid://" .. v
+	end
+	return nil
+end
+
+function Logo.resolve(opts)
+	opts = opts or {}
+	local folder = tostring(opts.Folder or "ArawadHub")
+	local path = folder .. "/assets/logo.png"
+	local versionPath = folder .. "/assets/logo.version"
+	local version = tostring(opts.Version or "1")
+	local reasons = {}
+
+	local asset = asAsset(opts.AssetId) or asAsset(opts.Logo)
+	if asset then
+		return { Image = asset }
+	end
+
+	local url = opts.Url
+	local logo = opts.Logo
+	if type(logo) == "string" and string.find(logo, "^https?://") and not url then
+		url = logo
+	elseif type(logo) == "string" and logo ~= "" and Env.exists(logo) then
+		local data = Env.read(logo)
+		local r, err = display(logo, data)
+		if r then
+			return r
+		end
+		table.insert(reasons, tostring(err))
+	end
+
+	if Env.exists(path) and Env.read(versionPath) == version then
+		local data = Env.read(path)
+		if Logo.isPng(data) then
+			local r, err = display(path, data)
+			if r then
+				return r
+			end
+			table.insert(reasons, tostring(err))
+		end
+	end
+
+	if type(url) == "string" and url ~= "" then
+		local body, err = Env.httpGet(url)
+		if not body then
+			table.insert(reasons, "LogoUrl: " .. tostring(err))
+		elseif not Logo.isPng(body) then
+			table.insert(reasons, "LogoUrl did not return a PNG")
+		elseif #body >= Logo.MaxBytes then
+			table.insert(reasons, "LogoUrl image is larger than 2 MB")
+		else
+			local ok, werr = store(path, versionPath, version, body)
+			if ok then
+				local r, derr = display(path, body)
+				if r then
+					return r
+				end
+				table.insert(reasons, tostring(derr))
+			else
+				table.insert(reasons, tostring(werr))
+			end
+		end
+	end
+
+	if type(opts.Base64) == "string" and opts.Base64 ~= "" then
+		local data = Base64.decodeFast(opts.Base64, Env.base64decode)
+		if not Logo.isPng(data) then
+			table.insert(reasons, "LogoBase64 is not a PNG")
+		elseif #data >= Logo.MaxBytes then
+			table.insert(reasons, "LogoBase64 image is larger than 2 MB")
+		else
+			local ok, werr = store(path, versionPath, version, data)
+			if ok then
+				local r, derr = display(path, data)
+				if r then
+					return r
+				end
+				table.insert(reasons, tostring(derr))
+			else
+				table.insert(reasons, tostring(werr))
+			end
+		end
+	end
+
+	if #reasons > 0 then
+		State.warnOnce("logo", "logo not loaded, using the text title (" .. table.concat(reasons, "; ") .. ")")
+	end
+	return nil
+end
+
+return Logo
+end
+
+__modules["Maid"] = function(...)
+local import = ...
+
+local Maid = {}
+Maid.__index = Maid
+
+function Maid.new()
+	return setmetatable({ _tasks = {} }, Maid)
+end
+
+function Maid:Give(item)
+	if item ~= nil then
+		table.insert(self._tasks, item)
+	end
+	return item
+end
+
+function Maid:Connect(signal, callback)
+	local conn = signal:Connect(callback)
+	table.insert(self._tasks, conn)
+	return conn
+end
+
+local function clean(item)
+	local kind = typeof(item)
+	if kind == "RBXScriptConnection" then
+		if item.Connected then
+			item:Disconnect()
+		end
+	elseif kind == "Instance" then
+		if item:IsA("Tween") then
+			pcall(function()
+				item:Cancel()
+			end)
+		end
+		pcall(function()
+			item:Destroy()
+		end)
+	elseif kind == "function" then
+		pcall(item)
+	elseif kind == "thread" then
+		pcall(task.cancel, item)
+	elseif kind == "table" then
+		if type(item.Destroy) == "function" then
+			pcall(item.Destroy, item)
+		elseif type(item.Disconnect) == "function" then
+			pcall(item.Disconnect, item)
+		elseif type(item.Cleanup) == "function" then
+			pcall(item.Cleanup, item)
+		end
+	end
+end
+
+function Maid:Cleanup()
+	local tasks = self._tasks
+	self._tasks = {}
+	for i = #tasks, 1, -1 do
+		clean(tasks[i])
+	end
+end
+
+Maid.Destroy = Maid.Cleanup
+
+return Maid
+end
+
+__modules["Notify"] = function(...)
+local import = ...
+local Theme = import("Theme")
+local State = import("State")
+local Util = import("Util")
+local Maid = import("Maid")
+
+local Notify = { Active = {}, Max = 3, Width = 300, Counter = 0 }
+
+local typeTokens = {
+	success = "green",
+	info = "blue",
+	warning = "amber",
+	warn = "amber",
+	error = "red",
+}
+
+local function dismiss(entry)
+	if entry.closing then
+		return
+	end
+	entry.closing = true
+	for i, e in ipairs(Notify.Active) do
+		if e == entry then
+			table.remove(Notify.Active, i)
+			break
+		end
+	end
+	Util.tween(entry.card, { GroupTransparency = 1, Position = UDim2.fromOffset(40, 0) }, 0.18)
+	task.delay(0.2, function()
+		entry.maid:Cleanup()
+	end)
+end
+
+function Notify.show(opts)
+	opts = type(opts) == "table" and opts or { Text = tostring(opts) }
+	local layer = State.Layers.Notify
+	if not layer then
+		warn("[ArawadUI] " .. tostring(opts.Title or "") .. " " .. tostring(opts.Text or ""))
+		return nil
+	end
+	while #Notify.Active >= Notify.Max do
+		dismiss(Notify.Active[1])
+	end
+	local maid = Maid.new()
+	Notify.Counter = Notify.Counter + 1
+	local token = typeTokens[string.lower(tostring(opts.Type or "info"))] or "blue"
+	local holder = maid:Give(Util.frame(layer, {
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		LayoutOrder = Notify.Counter,
+	}))
+	local card = Util.new("CanvasGroup", {
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Position = UDim2.fromOffset(40, 0),
+		GroupTransparency = 1,
+		Theme = { BackgroundColor3 = "panel_bg" },
+		Parent = holder,
+	})
+	Util.corner(card, Theme.Sizes.radius_panel)
+	Util.stroke(card, "border")
+	Util.pad(card, 12, 12, 12, 12)
+	local row = Util.frame(card, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y })
+	Util.list(row, "H", 10, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Top)
+	local dotHolder = Util.frame(row, { Size = UDim2.fromOffset(8, 16), LayoutOrder = 1 })
+	local dot = Util.new("Frame", {
+		Size = UDim2.fromOffset(8, 8),
+		Position = UDim2.fromOffset(0, 4),
+		Theme = { BackgroundColor3 = token },
+		Parent = dotHolder,
+	})
+	Util.corner(dot, 4)
+	local body = Util.frame(row, { Size = UDim2.new(1, -44, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2 })
+	Util.list(body, "V", 2)
+	if opts.Title and tostring(opts.Title) ~= "" then
+		Util.text(body, tostring(opts.Title), "bold", "text", {
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			TextWrapped = true,
+			LayoutOrder = 1,
+		})
+	end
+	Util.text(body, tostring(opts.Text or opts.Content or ""), "secondary", "text_secondary", {
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		TextWrapped = true,
+		LayoutOrder = 2,
+	})
+	local close = Util.new("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		BackgroundTransparency = 1,
+		Size = UDim2.fromOffset(16, 16),
+		LayoutOrder = 3,
+		Parent = row,
+	})
+	local glyph = Util.glyph(close, "close", 9, "text_muted")
+	glyph.Position = UDim2.fromOffset(3, 3)
+	local entry = { maid = maid, card = card, closing = false }
+	maid:Connect(close.Activated, function()
+		dismiss(entry)
+	end)
+	table.insert(Notify.Active, entry)
+	Util.tween(card, { GroupTransparency = 0, Position = UDim2.fromOffset(0, 0) }, 0.18)
+	local duration = tonumber(opts.Duration) or 4
+	if duration > 0 then
+		maid:Give(task.delay(duration, function()
+			dismiss(entry)
+		end))
+	end
+	return {
+		Close = function()
+			dismiss(entry)
+		end,
+	}
+end
+
+function Notify.clear()
+	for i = #Notify.Active, 1, -1 do
+		Notify.Active[i].maid:Cleanup()
+	end
+	Notify.Active = {}
+end
+
+return Notify
+end
+
+__modules["Perf"] = function(...)
+local import = ...
+local Env = import("Env")
+
+local Perf = { Fps = 0, Frames = 0, Started = false, Connection = nil, Window = 0 }
+
+function Perf.start()
+	if Perf.Started or not Env.RunService then
+		return
+	end
+	Perf.Started = true
+	Perf.Window = os.clock()
+	Perf.Connection = Env.RunService.RenderStepped:Connect(function()
+		Perf.Frames = Perf.Frames + 1
+		local now = os.clock()
+		local span = now - Perf.Window
+		if span >= 1 then
+			Perf.Fps = Perf.Frames / span
+			Perf.Frames = 0
+			Perf.Window = now
+		end
+	end)
+end
+
+function Perf.stop()
+	if Perf.Connection then
+		Perf.Connection:Disconnect()
+		Perf.Connection = nil
+	end
+	Perf.Started = false
+end
+
+function Perf.fps()
+	Perf.start()
+	return math.floor(Perf.Fps + 0.5)
+end
+
+function Perf.ping()
+	local ok, v = pcall(function()
+		return Env.Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
+	end)
+	if ok and type(v) == "number" and v == v then
+		return math.floor(v + 0.5)
+	end
+	return 0
+end
+
+function Perf.memory()
+	local ok, v = pcall(function()
+		return Env.Stats:GetTotalMemoryUsageMb()
+	end)
+	if ok and type(v) == "number" and v == v then
+		return math.floor(v + 0.5)
+	end
+	return 0
+end
+
+return Perf
+end
+
+__modules["Popup"] = function(...)
+local import = ...
+local State = import("State")
+local Util = import("Util")
+local Maid = import("Maid")
+local Env = import("Env")
+
+local Popup = { Current = nil }
+
+function Popup.close()
+	local cur = Popup.Current
+	if cur then
+		Popup.Current = nil
+		cur.maid:Cleanup()
+		if cur.onClose then
+			Util.safe("Popup", cur.onClose)
+		end
+	end
+end
+
+function Popup.open(anchor, width, height, build, onClose)
+	Popup.close()
+	local layer = State.Layers.Overlay
+	if not layer or not anchor then
+		return nil
+	end
+	local maid = Maid.new()
+	local holder, panel = Util.popupPanel(layer, UDim2.fromOffset(width, height), "popup_bg")
+	maid:Give(holder)
+	local handle = { maid = maid, holder = holder, panel = panel, onClose = onClose, anchor = anchor }
+	function handle.Close()
+		if Popup.Current == handle then
+			Popup.close()
+		end
+	end
+	function handle.Resize(h)
+		holder.Size = UDim2.fromOffset(width, h)
+		handle.Reposition()
+	end
+	function handle.Reposition()
+		if not anchor.Parent then
+			handle.Close()
+			return
+		end
+		local vp = Util.viewport()
+		local ap, as = anchor.AbsolutePosition, anchor.AbsoluteSize
+		local size = holder.AbsoluteSize
+		local x = ap.X + as.X - size.X
+		if x < 6 then
+			x = math.min(ap.X, vp.X - size.X - 6)
+		end
+		local y = ap.Y + as.Y + 4
+		if y + size.Y > vp.Y - 6 then
+			y = math.max(6, ap.Y - size.Y - 4)
+		end
+		holder.Position = UDim2.fromOffset(x, y)
+	end
+	Popup.Current = handle
+	Util.safe("Popup", build, panel, maid, handle)
+	task.defer(handle.Reposition)
+	maid:Connect(anchor:GetPropertyChangedSignal("AbsolutePosition"), handle.Reposition)
+	maid:Connect(Env.UserInputService.InputBegan, function(input)
+		if input.KeyCode == Enum.KeyCode.Escape then
+			handle.Close()
+			return
+		end
+		if Util.isPress(input) then
+			local p = Util.inputPos(input)
+			if not Util.pointInside(holder, p) and not Util.pointInside(anchor, p) then
+				handle.Close()
+			end
+		end
+	end)
+	return handle
+end
+
+return Popup
+end
+
+__modules["Search"] = function(...)
+local import = ...
+local Theme = import("Theme")
+local State = import("State")
+local Util = import("Util")
+local Maid = import("Maid")
+local Env = import("Env")
+
+local Search = { Current = nil }
+
+function Search.close()
+	if Search.Current then
+		Search.Current:Cleanup()
+		Search.Current = nil
+	end
+end
+
+local function reveal(window, entry)
+	local tab, element = entry.tab, entry.element
+	window:SelectTab(tab)
+	task.delay(0.12, function()
+		if not element.Row or not element.Row.Parent or not tab.Scroll.Parent then
+			return
+		end
+		if element.Section and element.Section.Collapsed then
+			element.Section:SetCollapsed(false)
+		end
+		local scroll = tab.Scroll
+		local y = element.Row.AbsolutePosition.Y - scroll.AbsolutePosition.Y + scroll.CanvasPosition.Y - 60
+		scroll.CanvasPosition = Vector2.new(0, math.max(0, y))
+		element:Flash()
+	end)
+end
+
+function Search.open(window)
+	Search.close()
+	local layer = State.Layers.Dialog
+	if not layer then
+		return
+	end
+	local maid = Maid.new()
+	Search.Current = maid
+	local backdrop = maid:Give(Util.new("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 0.55,
+		Theme = { BackgroundColor3 = "backdrop" },
+		Parent = layer,
+	}))
+	maid:Connect(backdrop.Activated, Search.close)
+	local width = math.min(460, Util.viewport().X - 32)
+	local holder, panel = Util.popupPanel(layer, UDim2.fromOffset(width, 340), "popup_bg")
+	maid:Give(holder)
+	holder.AnchorPoint = Vector2.new(0.5, 0)
+	holder.Position = UDim2.new(0.5, 0, 0, 90)
+	local bar = Util.frame(panel, { Size = UDim2.new(1, 0, 0, 40) })
+	local icon = Util.glyph(bar, "search", 14, "text_muted")
+	icon.AnchorPoint = Vector2.new(0, 0.5)
+	icon.Position = UDim2.new(0, 14, 0.5, 0)
+	local box = Util.new("TextBox", {
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, -48, 1, 0),
+		Position = UDim2.fromOffset(38, 0),
+		ClearTextOnFocus = false,
+		Text = "",
+		PlaceholderText = "Search settings",
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextStyle = "body",
+		Theme = { TextColor3 = "text", PlaceholderColor3 = "text_faint" },
+		Parent = bar,
+	})
+	Util.new("Frame", { Size = UDim2.new(1, 0, 0, 1), Position = UDim2.new(0, 0, 1, -1), Theme = { BackgroundColor3 = "border" }, Parent = bar })
+	local list = Util.new("ScrollingFrame", {
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 1, -40),
+		Position = UDim2.fromOffset(0, 40),
+		CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollBarThickness = 3,
+		Theme = { ScrollBarImageColor3 = "text_faint" },
+		Parent = panel,
+	})
+	Util.pad(list, 6, 6, 6, 6)
+	Util.list(list, "V", 2)
+	local results = {}
+	local function render()
+		for _, c in ipairs(list:GetChildren()) do
+			if c:IsA("TextButton") or c:IsA("TextLabel") then
+				c:Destroy()
+			end
+		end
+		results = {}
+		local q = string.lower(box.Text)
+		for _, entry in ipairs(window.Index) do
+			local title = entry.element.Title or ""
+			if title ~= "" and not entry.element.Destroyed and entry.tab.Visible and (q == "" or string.find(string.lower(title), q, 1, true) or string.find(string.lower(entry.tab.Name), q, 1, true)) then
+				table.insert(results, entry)
+			end
+		end
+		for i, entry in ipairs(results) do
+			if i > 60 then
+				break
+			end
+			local item = Util.new("TextButton", {
+				Text = "",
+				AutoButtonColor = false,
+				Size = UDim2.new(1, 0, 0, 30),
+				BackgroundTransparency = i == 1 and 0 or 1,
+				Theme = { BackgroundColor3 = "item_hover" },
+				LayoutOrder = i,
+				Parent = list,
+			})
+			Util.corner(item, Theme.Sizes.radius_pill)
+			Util.text(item, entry.element.Title, "body", "text", {
+				Position = UDim2.fromOffset(10, 0),
+				Size = UDim2.new(0.62, -10, 1, 0),
+				AutomaticSize = Enum.AutomaticSize.None,
+				TextTruncate = Enum.TextTruncate.AtEnd,
+			})
+			Util.text(item, entry.tab.Name, "secondary", "text_muted", {
+				AnchorPoint = Vector2.new(1, 0),
+				Position = UDim2.new(1, -10, 0, 0),
+				Size = UDim2.new(0.38, -10, 1, 0),
+				AutomaticSize = Enum.AutomaticSize.None,
+				TextXAlignment = Enum.TextXAlignment.Right,
+				TextTruncate = Enum.TextTruncate.AtEnd,
+			})
+			maid:Connect(item.MouseEnter, function()
+				item.BackgroundTransparency = 0
+			end)
+			maid:Connect(item.MouseLeave, function()
+				if i ~= 1 then
+					item.BackgroundTransparency = 1
+				end
+			end)
+			maid:Connect(item.Activated, function()
+				Search.close()
+				reveal(window, entry)
+			end)
+		end
+		if #results == 0 then
+			Util.text(list, "No matching settings", "secondary", "text_muted", { Position = UDim2.fromOffset(10, 0) })
+		end
+	end
+	maid:Connect(box:GetPropertyChangedSignal("Text"), render)
+	maid:Connect(box.FocusLost, function(enter)
+		if enter and results[1] then
+			local first = results[1]
+			Search.close()
+			reveal(window, first)
+		end
+	end)
+	maid:Connect(Env.UserInputService.InputBegan, function(input)
+		if input.KeyCode == Enum.KeyCode.Escape then
+			Search.close()
+		end
+	end)
+	render()
+	task.defer(function()
+		if box.Parent then
+			box:CaptureFocus()
+		end
+	end)
+end
+
+return Search
+end
+
+__modules["Section"] = function(...)
+local import = ...
+local Theme = import("Theme")
+local Util = import("Util")
+local Maid = import("Maid")
+local Toggle = import("Elements/Toggle")
+local Button = import("Elements/Button")
+local Slider = import("Elements/Slider")
+local Segmented = import("Elements/Segmented")
+local Dropdown = import("Elements/Dropdown")
+local Input = import("Elements/Input")
+local Keybind = import("Elements/Keybind")
+local ColorPicker = import("Elements/ColorPicker")
+local Text = import("Elements/Text")
+local Display = import("Elements/Display")
+local Tbl = import("Elements/Table")
+
+local Section = {}
+Section.__index = Section
+
+Section.Constructors = {
+	Toggle = Toggle.new,
+	Button = Button.new,
+	Slider = Slider.new,
+	Segmented = Segmented.new,
+	Dropdown = Dropdown.new,
+	Input = Input.new,
+	Keybind = Keybind.new,
+	ColorPicker = ColorPicker.new,
+	Label = Text.label,
+	Paragraph = Text.paragraph,
+	Banner = Text.banner,
+	Progress = Display.progress,
+	StatStrip = Display.statStrip,
+	PillRow = Display.pillRow,
+	Card = Display.card,
+	Table = Tbl.table,
+	LogBox = Tbl.logBox,
+}
+
+for name, ctor in pairs(Section.Constructors) do
+	Section["Add" .. name] = function(self, opts)
+		local ok, obj = Util.safe("Add" .. name, ctor, self, opts)
+		if not ok or not obj then
+			return nil
+		end
+		table.insert(self.Elements, obj)
+		self:Relayout()
+		return obj
+	end
+end
+
+function Section.new(tab, opts)
+	opts = opts or {}
+	local self = setmetatable({
+		Tab = tab,
+		Options = opts,
+		Elements = {},
+		Maid = Maid.new(),
+		Order = 0,
+		Collapsed = false,
+		Title = tostring(opts.Title or ""),
+	}, Section)
+	local frame = Util.frame(tab.Scroll, {
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		LayoutOrder = tab:NextOrder(),
+	})
+	self.Maid:Give(frame)
+	self.Frame = frame
+	Util.list(frame, "V", 10)
+
+	local hasHeader = self.Title ~= "" or opts.Description ~= nil
+	if hasHeader then
+		local header = Util.frame(frame, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1 })
+		Util.list(header, "H", 10, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+		local tile = Util.new("Frame", {
+			Size = UDim2.fromOffset(28, 28),
+			Theme = { BackgroundColor3 = "panel_bg" },
+			LayoutOrder = 1,
+			Parent = header,
+		})
+		Util.corner(tile, Theme.Sizes.radius_pill)
+		Util.stroke(tile, "border")
+		local icon = Util.icon(tile, opts.Icon, 14, "text_muted", string.sub(self.Title, 1, 1))
+		icon.AnchorPoint = Vector2.new(0.5, 0.5)
+		icon.Position = UDim2.fromScale(0.5, 0.5)
+		local col = Util.frame(header, {
+			Size = UDim2.new(1, -(38 + (opts.Collapsible and 30 or 0)), 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			LayoutOrder = 2,
+		})
+		Util.list(col, "V", 1)
+		self.TitleLabel = Util.text(col, self.Title, "section", "text_strong", { LayoutOrder = 1 })
+		self.DescLabel = Util.text(col, tostring(opts.Description or ""), "secondary", "text_muted", {
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			TextWrapped = true,
+			LayoutOrder = 2,
+		})
+		self.DescLabel.Visible = opts.Description ~= nil and tostring(opts.Description) ~= ""
+		if opts.Collapsible then
+			local btn = Util.new("TextButton", {
+				Text = "",
+				AutoButtonColor = false,
+				Size = UDim2.fromOffset(24, 24),
+				BackgroundTransparency = 1,
+				Theme = { BackgroundColor3 = "row_hover" },
+				LayoutOrder = 3,
+				Parent = header,
+			})
+			Util.corner(btn, Theme.Sizes.radius_pill)
+			local chev = Util.glyph(btn, "chevron_down", 10, "text_muted")
+			chev.AnchorPoint = Vector2.new(0.5, 0.5)
+			chev.Position = UDim2.fromScale(0.5, 0.5)
+			self.Chevron = chev
+			self.Maid:Connect(btn.Activated, function()
+				self:SetCollapsed(not self.Collapsed)
+			end)
+			self.Maid:Connect(btn.MouseEnter, function()
+				btn.BackgroundTransparency = 0
+			end)
+			self.Maid:Connect(btn.MouseLeave, function()
+				btn.BackgroundTransparency = 1
+			end)
+		end
+	end
+
+	local panel = Util.new("Frame", {
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Theme = { BackgroundColor3 = "panel_bg" },
+		LayoutOrder = 2,
+		Parent = frame,
+	})
+	Util.corner(panel, Theme.Sizes.radius_panel)
+	Util.stroke(panel, "border")
+	Util.list(panel, "V", 0)
+	self.Panel = panel
+	self.Container = panel
+	if opts.Collapsed then
+		self:SetCollapsed(true)
+	end
+	return self
+end
+
+function Section:NextOrder()
+	self.Order = self.Order + 1
+	return self.Order
+end
+
+function Section:Relayout()
+	local alive = {}
+	for _, e in ipairs(self.Elements) do
+		if not e.Destroyed then
+			table.insert(alive, e)
+		end
+	end
+	self.Elements = alive
+	table.sort(alive, function(a, b)
+		return (a.Row and a.Row.LayoutOrder or 0) < (b.Row and b.Row.LayoutOrder or 0)
+	end)
+	local first = true
+	for _, e in ipairs(alive) do
+		if e.Hairline then
+			e.Hairline.Visible = not first
+		end
+		if e.Visible then
+			first = false
+		end
+	end
+	self.Panel.Visible = not self.Collapsed and #alive > 0
+end
+
+function Section:SetCollapsed(b)
+	self.Collapsed = b == true
+	if self.Chevron then
+		Util.tween(self.Chevron, { Rotation = self.Collapsed and -90 or 0 })
+	end
+	self:Relayout()
+	return self
+end
+
+function Section:SetVisible(b)
+	self.Frame.Visible = b ~= false
+	return self
+end
+
+function Section:SetTitle(text)
+	if self.TitleLabel then
+		self.TitleLabel.Text = tostring(text or "")
+	end
+	return self
+end
+
+function Section:SetDescription(text)
+	if self.DescLabel then
+		self.DescLabel.Text = tostring(text or "")
+		self.DescLabel.Visible = self.DescLabel.Text ~= ""
+	end
+	return self
+end
+
+function Section:Destroy()
+	for _, e in ipairs(self.Elements) do
+		e:Destroy()
+	end
+	self.Elements = {}
+	self.Maid:Cleanup()
+end
+
+return Section
+end
+
+__modules["Sidebar"] = function(...)
+local import = ...
+local Theme = import("Theme")
+local Util = import("Util")
+local Tooltip = import("Tooltip")
+local Perf = import("Perf")
+local Toggle = import("Elements/Toggle")
+
+local Sidebar = {}
+Sidebar.__index = Sidebar
+
+local COLLAPSED_W = 52
+
+local function fmtTime(secs)
+	secs = math.max(0, math.floor(secs))
+	return string.format("%d:%02d:%02d", math.floor(secs / 3600), math.floor(secs / 60) % 60, secs % 60)
+end
+
+function Sidebar.new(window, parent, opts)
+	local self = setmetatable({
+		Window = window,
+		Maid = window.Maid,
+		Groups = {},
+		Items = {},
+		Collapsed = false,
+		Width = tonumber(opts.SidebarWidth) or 190,
+		FooterStats = {},
+		Started = os.clock(),
+		FooterMax = { FPS = 240, Ping = 300, Memory = 4096 },
+	}, Sidebar)
+	if type(opts.FooterMax) == "table" then
+		for k, v in pairs(opts.FooterMax) do
+			self.FooterMax[k] = tonumber(v) or self.FooterMax[k]
+		end
+	end
+
+	local frame = Util.new("Frame", {
+		Size = UDim2.new(0, self.Width, 1, 0),
+		Theme = { BackgroundColor3 = "sidebar_bg" },
+		Parent = parent,
+	})
+	Util.corner(frame, Theme.Sizes.radius_panel)
+	Util.new("Frame", { Size = UDim2.new(1, 0, 0, 12), Theme = { BackgroundColor3 = "sidebar_bg" }, Parent = frame })
+	Util.new("Frame", { Size = UDim2.new(0, 12, 1, 0), Position = UDim2.new(1, -12, 0, 0), Theme = { BackgroundColor3 = "sidebar_bg" }, Parent = frame })
+	Util.new("Frame", { Size = UDim2.new(0, 1, 1, 0), Position = UDim2.new(1, -1, 0, 0), Theme = { BackgroundColor3 = "border" }, ZIndex = 3, Parent = frame })
+	self.Frame = frame
+
+	local headerSlot = Util.frame(frame, { Size = UDim2.new(1, -1, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, ZIndex = 2 })
+	Util.pad(headerSlot, 10, 8, 0, 8)
+	self.HeaderSlot = headerSlot
+
+	local nav = Util.new("ScrollingFrame", {
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, -1, 1, 0),
+		CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollBarThickness = 2,
+		ScrollingDirection = Enum.ScrollingDirection.Y,
+		Theme = { ScrollBarImageColor3 = "text_faint" },
+		ZIndex = 2,
+		Parent = frame,
+	})
+	Util.pad(nav, 8, 8, 8, 8)
+	Util.list(nav, "V", 1)
+	self.Nav = nav
+
+	self.ToolRow = Util.frame(nav, { Size = UDim2.new(1, 0, 0, 22), LayoutOrder = 0, Visible = false })
+	self.ToolButton = self:_CollapseButton(self.ToolRow)
+
+	local footer = Util.frame(frame, {
+		Size = UDim2.new(1, -1, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.fromScale(0, 1),
+		Visible = opts.ShowFooter ~= false,
+		ZIndex = 2,
+	})
+	Util.new("Frame", { Size = UDim2.new(1, -16, 0, 1), Position = UDim2.fromOffset(8, 0), Theme = { BackgroundColor3 = "border" }, Parent = footer })
+	local footerBody = Util.frame(footer, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y })
+	Util.pad(footerBody, 10, 12, 12, 12)
+	Util.list(footerBody, "V", 6)
+	self.Footer = footer
+	self.FooterBody = footerBody
+	self.FooterEnabled = opts.ShowFooter ~= false
+	self:_BuildFooter()
+
+	local function layout()
+		local top = headerSlot.AbsoluteSize.Y
+		local bottom = footer.Visible and footer.AbsoluteSize.Y or 0
+		nav.Position = UDim2.fromOffset(0, top)
+		nav.Size = UDim2.new(1, -1, 1, -(top + bottom))
+	end
+	self.Maid:Connect(headerSlot:GetPropertyChangedSignal("AbsoluteSize"), layout)
+	self.Maid:Connect(footer:GetPropertyChangedSignal("AbsoluteSize"), layout)
+	self.Maid:Connect(footer:GetPropertyChangedSignal("Visible"), layout)
+	self.Maid:Connect(frame:GetPropertyChangedSignal("AbsoluteSize"), layout)
+	task.defer(layout)
+	self._Layout = layout
+	return self
+end
+
+function Sidebar:_CollapseButton(parent)
+	local btn = Util.new("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		Size = UDim2.fromOffset(20, 20),
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, 0, 0.5, 0),
+		BackgroundTransparency = 1,
+		Theme = { BackgroundColor3 = "row_hover" },
+		Parent = parent,
+	})
+	Util.corner(btn, Theme.Sizes.radius_pill)
+	local g = Util.glyph(btn, "chevron_left", 10, "text_faint")
+	g.AnchorPoint = Vector2.new(0.5, 0.5)
+	g.Position = UDim2.fromScale(0.5, 0.5)
+	btn:SetAttribute("Glyph", true)
+	self.Maid:Connect(btn.MouseEnter, function()
+		btn.BackgroundTransparency = 0
+	end)
+	self.Maid:Connect(btn.MouseLeave, function()
+		btn.BackgroundTransparency = 1
+	end)
+	self.Maid:Connect(btn.Activated, function()
+		self:SetCollapsed(not self.Collapsed)
+	end)
+	Tooltip.attach(btn, function()
+		return self.Collapsed and "Expand sidebar" or "Collapse sidebar"
+	end, self.Maid)
+	return btn
+end
+
+function Sidebar:_FirstNamedGroup()
+	for _, g in ipairs(self.Groups) do
+		if g.Name and g.Frame.Visible then
+			return g
+		end
+	end
+	return nil
+end
+
+function Sidebar:_RefreshCollapseButton()
+	local first = self:_FirstNamedGroup()
+	for _, g in ipairs(self.Groups) do
+		if g.CollapseButton then
+			g.CollapseButton.Visible = (g == first) and not self.Collapsed
+		end
+	end
+	self.ToolRow.Visible = self.Collapsed or first == nil
+	self.ToolButton.AnchorPoint = self.Collapsed and Vector2.new(0.5, 0.5) or Vector2.new(1, 0.5)
+	self.ToolButton.Position = self.Collapsed and UDim2.fromScale(0.5, 0.5) or UDim2.new(1, 0, 0.5, 0)
+	local g = self.ToolButton:FindFirstChild("Glyph")
+	if g then
+		g.Rotation = self.Collapsed and 180 or 0
+	end
+end
+
+function Sidebar:AddGroup(name, opts)
+	opts = opts or {}
+	local group = {
+		Name = name and tostring(name) or nil,
+		Collapsible = opts.Collapsible == true,
+		Folded = opts.Folded == true,
+		Items = {},
+	}
+	local frame = Util.frame(self.Nav, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = #self.Groups + 1 })
+	Util.list(frame, "V", 1)
+	group.Frame = frame
+	local sep = Util.frame(frame, { Size = UDim2.new(1, 0, 0, 13), LayoutOrder = 0, Visible = false })
+	Util.new("Frame", { Size = UDim2.new(1, -12, 0, 1), Position = UDim2.fromOffset(6, 6), Theme = { BackgroundColor3 = "border" }, Parent = sep })
+	group.Separator = sep
+	if group.Name then
+		local labelRow = Util.new("TextButton", {
+			Text = "",
+			AutoButtonColor = false,
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, 0, 0, 24),
+			LayoutOrder = 1,
+			Parent = frame,
+		})
+		local label = Util.text(labelRow, group.Name, "label", "text_faint", {
+			Position = UDim2.fromOffset(6, 0),
+			Size = UDim2.new(1, -40, 1, 0),
+			AutomaticSize = Enum.AutomaticSize.None,
+		})
+		group.Label = labelRow
+		if group.Collapsible then
+			local chev = Util.glyph(labelRow, "chevron_down", 8, "text_faint")
+			chev.AnchorPoint = Vector2.new(0, 0.5)
+			chev.Position = UDim2.new(0, 10 + #group.Name * 6, 0.5, 0)
+			group.Chevron = chev
+			self.Maid:Connect(labelRow.Activated, function()
+				group.Folded = not group.Folded
+				self:_RefreshGroup(group)
+			end)
+		end
+		group.CollapseButton = self:_CollapseButton(labelRow)
+		label.Name = "Label"
+	end
+	local items = Util.frame(frame, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2 })
+	Util.list(items, "V", 1)
+	group.Container = items
+	table.insert(self.Groups, group)
+	self:_RefreshGroup(group)
+	self:_RefreshCollapseButton()
+	return group
+end
+
+function Sidebar:_RefreshGroup(group)
+	local index = table.find(self.Groups, group) or 1
+	group.Separator.Visible = self.Collapsed and index > 1
+	if group.Label then
+		group.Label.Visible = not self.Collapsed
+		group.Label.Size = UDim2.new(1, 0, 0, index > 1 and 30 or 24)
+	end
+	if group.Chevron then
+		group.Chevron.Rotation = group.Folded and -90 or 0
+	end
+	group.Container.Visible = self.Collapsed or not group.Folded
+end
+
+function Sidebar:GetGroup(name)
+	for _, g in ipairs(self.Groups) do
+		if g.Name == name then
+			return g
+		end
+	end
+	return nil
+end
+
+function Sidebar:AddTab(tab)
+	local group
+	if tab.GroupName then
+		group = self:GetGroup(tab.GroupName) or self:AddGroup(tab.GroupName)
+	else
+		local last = self.Groups[#self.Groups]
+		if last and last.Name == nil then
+			group = last
+		else
+			group = self:AddGroup(nil)
+		end
+	end
+	local item = Util.new("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		Size = UDim2.new(1, 0, 0, Theme.Sizes.tab_item),
+		BackgroundTransparency = 1,
+		Theme = { BackgroundColor3 = "row_hover" },
+		LayoutOrder = #group.Items + 1,
+		Visible = tab.Visible,
+		Parent = group.Container,
+	})
+	Util.corner(item, Theme.Sizes.radius_pill)
+	local icon = Util.icon(item, tab.Icon, 14, "text_secondary", string.sub(tab.Name, 1, 1))
+	icon.AnchorPoint = Vector2.new(0, 0.5)
+	icon.Position = UDim2.new(0, 9, 0.5, 0)
+	local label = Util.text(item, tab.Name, "body", "text_secondary", {
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 31, 0.5, 0),
+		Size = UDim2.new(1, -72, 1, 0),
+		AutomaticSize = Enum.AutomaticSize.None,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	local badge = Util.new("Frame", {
+		Size = UDim2.fromOffset(0, 18),
+		AutomaticSize = Enum.AutomaticSize.X,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -6, 0.5, 0),
+		Theme = { BackgroundColor3 = "panel_bg" },
+		Visible = false,
+		Parent = item,
+	})
+	Util.corner(badge, Theme.Sizes.radius_pill)
+	Util.stroke(badge, "border")
+	Util.pad(badge, 0, 6, 0, 6)
+	local badgeLabel = Util.text(badge, "", "mono_tiny", "text_secondary", { Size = UDim2.new(0, 0, 1, 0), AutomaticSize = Enum.AutomaticSize.X })
+	local entry = { Tab = tab, Button = item, Icon = icon, Label = label, Badge = badge, BadgeLabel = badgeLabel, Group = group, Hover = false }
+	self.Items[tab] = entry
+	table.insert(group.Items, entry)
+	self.Maid:Connect(item.MouseEnter, function()
+		entry.Hover = true
+		self:_Paint(entry)
+	end)
+	self.Maid:Connect(item.MouseLeave, function()
+		entry.Hover = false
+		self:_Paint(entry)
+	end)
+	self.Maid:Connect(item.Activated, function()
+		self.Window:SelectTab(tab)
+	end)
+	Tooltip.attach(item, function()
+		return self.Collapsed and tab.Name or nil
+	end, self.Maid)
+	self:SetBadge(tab, tab.Badge)
+	self:_ApplyItemMode(entry)
+	self:_Paint(entry)
+	self:_RefreshCollapseButton()
+	return entry
+end
+
+function Sidebar:_ApplyItemMode(entry)
+	local c = self.Collapsed
+	entry.Label.Visible = not c
+	entry.Icon.AnchorPoint = c and Vector2.new(0.5, 0.5) or Vector2.new(0, 0.5)
+	entry.Icon.Position = c and UDim2.fromScale(0.5, 0.5) or UDim2.new(0, 9, 0.5, 0)
+	entry.Badge.Visible = not c and entry.Tab.Badge ~= nil and tostring(entry.Tab.Badge) ~= ""
+end
+
+function Sidebar:_Paint(entry)
+	local selected = self.Window.Selected == entry.Tab
+	Theme.bind(entry.Button, "BackgroundColor3", selected and "row_selected" or "row_hover")
+	entry.Button.BackgroundTransparency = (selected or entry.Hover) and 0 or 1
+	local token = selected and "text_strong" or "text_secondary"
+	Theme.bind(entry.Label, "TextColor3", token)
+	if entry.Icon:IsA("ImageLabel") then
+		Theme.bind(entry.Icon, "ImageColor3", token)
+	elseif entry.Icon:IsA("TextLabel") then
+		Theme.bind(entry.Icon, "TextColor3", token)
+	end
+end
+
+function Sidebar:Refresh()
+	for _, entry in pairs(self.Items) do
+		self:_Paint(entry)
+	end
+end
+
+function Sidebar:SetBadge(tab, n)
+	local entry = self.Items[tab]
+	if not entry then
+		return
+	end
+	tab.Badge = n
+	entry.BadgeLabel.Text = n == nil and "" or tostring(n)
+	self:_ApplyItemMode(entry)
+end
+
+function Sidebar:SetTabVisible(tab, visible)
+	local entry = self.Items[tab]
+	if entry then
+		entry.Button.Visible = visible
+	end
+end
+
+function Sidebar:SetTabTitle(tab, title)
+	local entry = self.Items[tab]
+	if entry then
+		entry.Label.Text = title
+	end
+end
+
+function Sidebar:RemoveTab(tab)
+	local entry = self.Items[tab]
+	if not entry then
+		return
+	end
+	self.Items[tab] = nil
+	local list = entry.Group.Items
+	for i, e in ipairs(list) do
+		if e == entry then
+			table.remove(list, i)
+			break
+		end
+	end
+	entry.Button:Destroy()
+end
+
+function Sidebar:SetCollapsed(b)
+	self.Collapsed = b == true
+	local w = self.Collapsed and COLLAPSED_W or self.Width
+	Util.tween(self.Frame, { Size = UDim2.new(0, w, 1, 0) })
+	self.Window:_OnSidebarWidth(w)
+	for _, g in ipairs(self.Groups) do
+		self:_RefreshGroup(g)
+	end
+	for _, entry in pairs(self.Items) do
+		self:_ApplyItemMode(entry)
+	end
+	if self.HeaderCard then
+		self.HeaderCard:SetCompact(self.Collapsed)
+	end
+	self.Footer.Visible = self.FooterEnabled and not self.Collapsed
+	self:_RefreshCollapseButton()
+	self.Window:_SaveUi({ sidebarCollapsed = self.Collapsed })
+end
+
+function Sidebar:SetHeader(opts)
+	if self.HeaderCard then
+		self.HeaderCard:Destroy()
+		self.HeaderCard = nil
+	end
+	if not opts then
+		return nil
+	end
+	local window = self.Window
+	local maid = self.Maid
+	local card = Util.new("Frame", {
+		Size = UDim2.new(1, 0, 0, 48),
+		Theme = { BackgroundColor3 = "panel_bg" },
+		Parent = self.HeaderSlot,
+	})
+	Util.corner(card, Theme.Sizes.radius_panel)
+	Util.stroke(card, "border")
+	local tile = Util.new("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		Size = UDim2.fromOffset(30, 30),
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 8, 0.5, 0),
+		Theme = { BackgroundColor3 = "app_bg" },
+		Parent = card,
+	})
+	Util.corner(tile, Theme.Sizes.radius_pill)
+	Util.stroke(tile, "border")
+	local iconHolder = Util.frame(tile, { Size = UDim2.fromScale(1, 1) })
+	local textCol = Util.frame(card, { Size = UDim2.new(1, -96, 1, 0), Position = UDim2.fromOffset(46, 0) })
+	Util.list(textCol, "V", 0, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+	local title = Util.text(textCol, tostring(opts.Title or ""), "bold", "text_strong", { LayoutOrder = 1 })
+	local subtitle = Util.text(textCol, tostring(opts.Subtitle or ""), "secondary", "text_muted", { LayoutOrder = 2 })
+	local toggleHolder = Util.frame(card, { Size = UDim2.fromOffset(34, 18), AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0) })
+	local header = { Value = false }
+	local icon
+	local function paintIcon(on)
+		if icon then
+			icon:Destroy()
+		end
+		local token = on and "green" or "text_secondary"
+		if opts.Icon then
+			icon = Util.icon(iconHolder, opts.Icon, 14, token, "power")
+		else
+			icon = Util.glyph(iconHolder, "power", 14, token, "app_bg")
+		end
+		icon.AnchorPoint = Vector2.new(0.5, 0.5)
+		icon.Position = UDim2.fromScale(0.5, 0.5)
+	end
+	local toggleBtn, renderToggle
+	if opts.Toggle then
+		toggleBtn, renderToggle = Toggle.build(toggleHolder, maid, "green", "text_strong")
+	else
+		toggleHolder.Visible = false
+		textCol.Size = UDim2.new(1, -56, 1, 0)
+	end
+	function header:SetSubtitle(text, color)
+		subtitle.Text = tostring(text or "")
+		local token = color or opts.SubtitleColor
+		if token then
+			local Base = import("Elements/Base")
+			Base.paint(subtitle, "TextColor3", token, "text_muted")
+		end
+		return header
+	end
+	function header:SetTitle(text)
+		title.Text = tostring(text or "")
+		return header
+	end
+	function header:Get()
+		return header.Value
+	end
+	function header:Set(on, silent)
+		header.Value = on == true
+		if renderToggle then
+			renderToggle(header.Value)
+		end
+		paintIcon(header.Value)
+		if opts.Toggle and opts.Toggle.Subtitles ~= false then
+			local onText = opts.Toggle.OnText or "Active"
+			local offText = opts.Toggle.OffText or "Paused"
+			header:SetSubtitle(header.Value and onText or offText, header.Value and "green_text" or "text_muted")
+		end
+		if not silent and opts.Toggle and opts.Toggle.Callback then
+			Util.safe("Header toggle", opts.Toggle.Callback, header.Value)
+		end
+		if not silent then
+			window:_OnHeaderToggle(header.Value, subtitle.Text)
+		end
+		return header
+	end
+	function header:SetCompact(compact)
+		textCol.Visible = not compact
+		toggleHolder.Visible = not compact and opts.Toggle ~= nil
+		card.BackgroundTransparency = compact and 1 or 0
+		local s = card:FindFirstChildOfClass("UIStroke")
+		if s then
+			s.Enabled = not compact
+		end
+		tile.AnchorPoint = compact and Vector2.new(0.5, 0.5) or Vector2.new(0, 0.5)
+		tile.Position = compact and UDim2.fromScale(0.5, 0.5) or UDim2.new(0, 8, 0.5, 0)
+	end
+	function header:Destroy()
+		card:Destroy()
+	end
+	if toggleBtn then
+		maid:Connect(toggleBtn.Activated, function()
+			header:Set(not header.Value)
+		end)
+	end
+	maid:Connect(tile.Activated, function()
+		if opts.Toggle then
+			header:Set(not header.Value)
+		end
+	end)
+	Tooltip.attach(tile, function()
+		if not self.Collapsed then
+			return nil
+		end
+		return tostring(opts.Title or "") .. (opts.Toggle and (header.Value and " (on)" or " (off)") or "")
+	end, maid)
+	if opts.SubtitleColor then
+		header:SetSubtitle(opts.Subtitle, opts.SubtitleColor)
+	end
+	local default = opts.Toggle and opts.Toggle.Default == true
+	header:Set(default, true)
+	if not opts.Toggle then
+		paintIcon(false)
+		header:SetSubtitle(opts.Subtitle, opts.SubtitleColor)
+	end
+	self.HeaderCard = header
+	header:SetCompact(self.Collapsed)
+	return header
+end
+
+function Sidebar:_UsageRow(name, order)
+	local row = Util.frame(self.FooterBody, { Size = UDim2.new(1, 0, 0, 16), LayoutOrder = order })
+	Util.text(row, name, "small", "text_muted", { Size = UDim2.new(0, 52, 1, 0), AutomaticSize = Enum.AutomaticSize.None })
+	local track = Util.new("Frame", {
+		Size = UDim2.new(1, -112, 0, 3),
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 54, 0.5, 0),
+		Theme = { BackgroundColor3 = "toggle_off" },
+		Parent = row,
+	})
+	Util.corner(track, 2)
+	local fill = Util.new("Frame", { Size = UDim2.fromScale(0, 1), Theme = { BackgroundColor3 = "text_secondary" }, Parent = track })
+	Util.corner(fill, 2)
+	local value = Util.text(row, "-", "mono_tiny", "text_secondary", {
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.fromScale(1, 0),
+		Size = UDim2.new(0, 54, 1, 0),
+		AutomaticSize = Enum.AutomaticSize.None,
+		TextXAlignment = Enum.TextXAlignment.Right,
+	})
+	return { fill = fill, value = value }
+end
+
+function Sidebar:_BuildFooter()
+	local rows = {
+		{ key = "FPS", row = self:_UsageRow("FPS", 1), get = Perf.fps, unit = "" },
+		{ key = "Ping", row = self:_UsageRow("Ping", 2), get = Perf.ping, unit = " ms" },
+		{ key = "Memory", row = self:_UsageRow("Memory", 3), get = Perf.memory, unit = " MB" },
+	}
+	local session = Util.frame(self.FooterBody, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 4 })
+	Util.list(session, "V", 2)
+	local top = Util.frame(session, { Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 1 })
+	Util.text(top, "Session", "small", "text_muted", { Size = UDim2.new(0.5, 0, 1, 0), AutomaticSize = Enum.AutomaticSize.None })
+	local elapsed = Util.text(top, "0:00:00", "mono_tiny", "text_secondary", {
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.fromScale(1, 0),
+		Size = UDim2.new(0.5, 0, 1, 0),
+		AutomaticSize = Enum.AutomaticSize.None,
+		TextXAlignment = Enum.TextXAlignment.Right,
+	})
+	self.StatsHolder = Util.frame(session, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2 })
+	Util.list(self.StatsHolder, "V", 2)
+	local function update()
+		for _, r in ipairs(rows) do
+			local ok, v = pcall(r.get)
+			v = ok and tonumber(v) or 0
+			local max = self.FooterMax[r.key] or 100
+			local a = math.clamp(v / math.max(max, 1), 0, 1)
+			r.row.fill.Size = UDim2.fromScale(a, 1)
+			local token = a > 0.92 and "red" or (a > 0.8 and "amber" or "text_secondary")
+			Theme.bind(r.row.fill, "BackgroundColor3", token)
+			Theme.bind(r.row.value, "TextColor3", token)
+			r.row.value.Text = Util.fmt(v) .. r.unit
+		end
+		elapsed.Text = fmtTime(os.clock() - self.Started)
+		for _, s in ipairs(self.FooterStats) do
+			local ok, v = pcall(s.getter)
+			s.value.Text = ok and tostring(v == nil and "-" or v) or "error"
+		end
+	end
+	self.Maid:Give(task.spawn(function()
+		while true do
+			if self.Footer.Visible then
+				update()
+			end
+			task.wait(1)
+		end
+	end))
+end
+
+function Sidebar:AddFooterStat(name, getter)
+	local line = Util.frame(self.StatsHolder, { Size = UDim2.new(1, 0, 0, 24), LayoutOrder = #self.FooterStats + 1 })
+	Util.list(line, "H", 6, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Bottom)
+	local value = Util.text(line, "-", "big", "text_strong", { LayoutOrder = 1 })
+	Util.text(line, tostring(name or ""), "secondary", "text_muted", { LayoutOrder = 2 })
+	local stat = { value = value, getter = type(getter) == "function" and getter or function()
+		return getter
+	end, line = line }
+	table.insert(self.FooterStats, stat)
+	return {
+		Destroy = function()
+			for i, s in ipairs(self.FooterStats) do
+				if s == stat then
+					table.remove(self.FooterStats, i)
+					break
+				end
+			end
+			line:Destroy()
+		end,
+	}
+end
+
+return Sidebar
+end
+
+__modules["State"] = function(...)
+local import = ...
+
+local State = {
+	Library = nil,
+	Gui = nil,
+	Layers = {},
+	Flags = {},
+	FlagObjects = {},
+	Windows = {},
+	Tweens = {},
+	Destroyed = false,
+	MemoryConfigs = {},
+	WarnedOnce = {},
+}
+
+function State.warnOnce(key, text)
+	if State.WarnedOnce[key] then
+		return
+	end
+	State.WarnedOnce[key] = true
+	warn("[ArawadUI] " .. text)
+end
+
+return State
+end
+
+__modules["Tab"] = function(...)
+local import = ...
+local Theme = import("Theme")
+local Util = import("Util")
+local Maid = import("Maid")
+local Section = import("Section")
+
+local Tab = {}
+Tab.__index = Tab
+
+function Tab.new(window, opts)
+	opts = opts or {}
+	local self = setmetatable({
+		Window = window,
+		Name = tostring(opts.Name or opts.Title or "Tab"),
+		Icon = opts.Icon,
+		GroupName = opts.Group,
+		Badge = opts.Badge,
+		Visible = opts.Visible ~= false,
+		Sections = {},
+		Maid = Maid.new(),
+		Order = 0,
+	}, Tab)
+
+	local page = Util.frame(window.Content, { Size = UDim2.fromScale(1, 1), Visible = false, Name = "Page" })
+	self.Maid:Give(page)
+	self.Page = page
+
+	local header = Util.frame(page, { Size = UDim2.new(1, 0, 0, Theme.Sizes.header) })
+	Util.new("Frame", {
+		Size = UDim2.new(1, 0, 0, 1),
+		Position = UDim2.new(0, 0, 1, -1),
+		Theme = { BackgroundColor3 = "border" },
+		Parent = header,
+	})
+	local left = Util.frame(header, { Size = UDim2.new(1, -16, 1, 0), Position = UDim2.fromOffset(16, 0) })
+	Util.list(left, "H", 8, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+	local icon = Util.icon(left, opts.Icon, 14, "text_muted", nil)
+	icon.LayoutOrder = 1
+	icon.Visible = opts.Icon ~= nil
+	self.TitleLabel = Util.text(left, self.Name, "title", "text_strong", { LayoutOrder = 2 })
+	local chip = Util.new("Frame", {
+		Size = UDim2.fromOffset(0, 20),
+		AutomaticSize = Enum.AutomaticSize.X,
+		BackgroundTransparency = 1,
+		Visible = false,
+		LayoutOrder = 3,
+		Parent = left,
+	})
+	Util.corner(chip, Theme.Sizes.radius_pill)
+	Util.stroke(chip, "border")
+	Util.pad(chip, 0, 8, 0, 8)
+	self.ChipLabel = Util.text(chip, "", "secondary", "text_secondary", { Size = UDim2.new(0, 0, 1, 0), AutomaticSize = Enum.AutomaticSize.X })
+	self.Chip = chip
+	local right = Util.frame(header, { Size = UDim2.new(1, -16, 1, 0) })
+	Util.list(right, "H", 8, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center)
+	self.HeaderRight = right
+
+	local scroll = Util.new("ScrollingFrame", {
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 1, -Theme.Sizes.header),
+		Position = UDim2.fromOffset(0, Theme.Sizes.header),
+		CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollBarThickness = 3,
+		ScrollingDirection = Enum.ScrollingDirection.Y,
+		Theme = { ScrollBarImageColor3 = "text_faint" },
+		Parent = page,
+	})
+	Util.pad(scroll, 16, 16, 16, 16)
+	Util.list(scroll, "V", 18)
+	self.Scroll = scroll
+
+	if opts.Chip then
+		self:SetChip(opts.Chip)
+	end
+	window.Sidebar:AddTab(self)
+	return self
+end
+
+function Tab:NextOrder()
+	self.Order = self.Order + 1
+	return self.Order
+end
+
+function Tab:AddSection(opts)
+	if type(opts) == "string" then
+		opts = { Title = opts }
+	end
+	local ok, s = Util.safe("AddSection", Section.new, self, opts or {})
+	if not ok then
+		return nil
+	end
+	table.insert(self.Sections, s)
+	return s
+end
+
+function Tab:_DefaultSection()
+	local last = self.Sections[#self.Sections]
+	if last and last._Default and last.Frame.LayoutOrder == self.Order then
+		return last
+	end
+	local s = self:AddSection({})
+	s._Default = true
+	return s
+end
+
+for name in pairs(Section.Constructors) do
+	Tab["Add" .. name] = function(self, opts)
+		local s = self:_DefaultSection()
+		return s["Add" .. name](s, opts)
+	end
+end
+
+function Tab:AddDivider()
+	local d = Util.frame(self.Scroll, { Size = UDim2.new(1, 0, 0, 1), LayoutOrder = self:NextOrder() })
+	d.BackgroundTransparency = 0
+	Theme.bind(d, "BackgroundColor3", "border")
+	return d
+end
+
+function Tab:AddSpacer(px)
+	return Util.frame(self.Scroll, { Size = UDim2.new(1, 0, 0, tonumber(px) or 8), LayoutOrder = self:NextOrder() })
+end
+
+function Tab:SetChip(text)
+	if text == nil or tostring(text) == "" then
+		self.Chip.Visible = false
+	else
+		self.ChipLabel.Text = tostring(text)
+		self.Chip.Visible = true
+	end
+	return self
+end
+
+function Tab:AddHeaderButton(opts)
+	opts = opts or {}
+	local btn = Util.button(self.HeaderRight, {
+		Text = opts.Text or "",
+		Icon = opts.Icon,
+		Style = opts.Primary and "Primary" or (opts.Style or "Default"),
+	}, self.Maid)
+	btn.Instance.LayoutOrder = -#self.HeaderRight:GetChildren()
+	self.Maid:Connect(btn.Instance.Activated, function()
+		Util.safe(opts.Text or "Header button", opts.Callback)
+	end)
+	return btn
+end
+
+function Tab:Select()
+	self.Window:SelectTab(self)
+	return self
+end
+
+function Tab:SetBadge(n)
+	self.Badge = n
+	self.Window.Sidebar:SetBadge(self, n)
+	return self
+end
+
+function Tab:SetVisible(b)
+	self.Visible = b ~= false
+	self.Window.Sidebar:SetTabVisible(self, self.Visible)
+	if not self.Visible and self.Window.Selected == self then
+		self.Window:SelectFirst()
+	end
+	return self
+end
+
+function Tab:SetTitle(text)
+	self.Name = tostring(text or self.Name)
+	self.TitleLabel.Text = self.Name
+	self.Window.Sidebar:SetTabTitle(self, self.Name)
+	return self
+end
+
+function Tab:Destroy()
+	if self.Destroyed then
+		return
+	end
+	self.Destroyed = true
+	for _, s in ipairs(self.Sections) do
+		s:Destroy()
+	end
+	self.Sections = {}
+	self.Window:_ForgetTab(self)
+	self.Maid:Cleanup()
+end
+
+return Tab
+end
+
+__modules["Theme"] = function(...)
+local import = ...
+local Env = import("Env")
+
+local Theme = {}
+
+Theme.Defaults = {
+	app_bg = "#0A0A0B",
+	titlebar_bg = "#09090A",
+	sidebar_bg = "#0D0D0F",
+	panel_bg = "#111113",
+	popup_bg = "#141417",
+	border = "#1D1D21",
+	border_faint = "#16161A",
+	row_hover = "#131316",
+	row_selected = "#1A1B1F",
+	item_hover = "#2A2A2E",
+	text = "#E6E6E9",
+	text_strong = "#FFFFFF",
+	text_secondary = "#A1A1AA",
+	text_muted = "#71717A",
+	text_faint = "#52525B",
+	button_bg = "#131315",
+	button_border = "#26262B",
+	button_hover = "#1A1A1D",
+	primary_bg = "#2D2D32",
+	primary_border = "#3F3F46",
+	primary_hover = "#38383E",
+	green = "#22C55E",
+	green_text = "#4ADE80",
+	amber = "#F59E0B",
+	red = "#EF4444",
+	blue = "#60A5FA",
+	purple = "#C084FC",
+	cyan = "#22D3EE",
+	pink = "#F472B6",
+	gold = "#FBBF24",
+	gray = "#A1A1AA",
+	toggle_off = "#27272A",
+	toggle_off_knob = "#71717A",
+	toggle_on = "#C7C7CC",
+	toggle_on_knob = "#1A1A1D",
+	backdrop = "#000000",
+	shadow = "#000000",
+}
+
+Theme.Sizes = {
+	body = 12,
+	secondary = 11,
+	small = 10,
+	title = 16,
+	section = 13,
+	radius_control = 8,
+	radius_panel = 10,
+	radius_pill = 6,
+	radius_modal = 12,
+	titlebar = 34,
+	header = 40,
+	tab_item = 31,
+	row_pad_y = 12,
+	row_pad_x = 16,
+	indent = 24,
+	tween = 0.15,
+}
+
+Theme.FontFamily = "rbxasset://fonts/families/Inter.json"
+Theme.Tokens = {}
+Theme.Bindings = {}
+Theme.FontBindings = {}
+Theme.UseFallbackFont = false
+
+local function toColor(v)
+	if typeof(v) == "Color3" then
+		return v
+	end
+	if type(v) == "string" then
+		local ok, c = pcall(Color3.fromHex, v)
+		if ok and c then
+			return c
+		end
+	end
+	return nil
+end
+
+for k, v in pairs(Theme.Defaults) do
+	Theme.Tokens[k] = toColor(v)
+end
+
+function Theme.color(token)
+	return Theme.Tokens[token] or Theme.Tokens.text
+end
+
+local function track(inst)
+	pcall(function()
+		inst.Destroying:Connect(function()
+			Theme.Bindings[inst] = nil
+			Theme.FontBindings[inst] = nil
+		end)
+	end)
+end
+
+function Theme.clear()
+	Theme.Bindings = {}
+	Theme.FontBindings = {}
+end
+
+function Theme.bind(inst, prop, token)
+	local list = Theme.Bindings[inst]
+	if not list then
+		list = {}
+		Theme.Bindings[inst] = list
+		if Theme.FontBindings[inst] == nil then
+			track(inst)
+		end
+	end
+	list[prop] = token
+	pcall(function()
+		inst[prop] = Theme.color(token)
+	end)
+end
+
+function Theme.unbind(inst, prop)
+	local list = Theme.Bindings[inst]
+	if list then
+		list[prop] = nil
+	end
+end
+
+local styles = {
+	body = { size = 12, weight = "Medium" },
+	secondary = { size = 11, weight = "Regular" },
+	small = { size = 10, weight = "Medium" },
+	label = { size = 10, weight = "SemiBold" },
+	title = { size = 16, weight = "Bold" },
+	section = { size = 13, weight = "Bold" },
+	bold = { size = 12, weight = "Bold" },
+	semibold = { size = 12, weight = "SemiBold" },
+	mono = { size = 12, mono = true },
+	mono_small = { size = 11, mono = true },
+	mono_tiny = { size = 10, mono = true },
+	big = { size = 18, weight = "Bold" },
+}
+
+function Theme.font(style)
+	local s = styles[style] or styles.body
+	if s.mono then
+		local ok, f = pcall(Font.fromEnum, Enum.Font.RobotoMono)
+		if ok then
+			return f, s.size
+		end
+		return Font.fromEnum(Enum.Font.Code), s.size
+	end
+	local weight = Enum.FontWeight[s.weight] or Enum.FontWeight.Medium
+	if not Theme.UseFallbackFont then
+		local ok, f = pcall(Font.new, Theme.FontFamily, weight)
+		if ok and f then
+			return f, s.size
+		end
+	end
+	local bold = weight == Enum.FontWeight.Bold or weight == Enum.FontWeight.SemiBold
+	return Font.fromEnum(bold and Enum.Font.GothamBold or Enum.Font.GothamMedium), s.size
+end
+
+function Theme.bindFont(inst, style)
+	if Theme.FontBindings[inst] == nil and Theme.Bindings[inst] == nil then
+		track(inst)
+	end
+	Theme.FontBindings[inst] = style
+	local f, size = Theme.font(style)
+	pcall(function()
+		inst.FontFace = f
+		inst.TextSize = size
+	end)
+end
+
+function Theme.reapply()
+	for inst, props in pairs(Theme.Bindings) do
+		for prop, token in pairs(props) do
+			pcall(function()
+				inst[prop] = Theme.color(token)
+			end)
+		end
+	end
+end
+
+function Theme.reapplyFonts()
+	for inst, style in pairs(Theme.FontBindings) do
+		local f = Theme.font(style)
+		pcall(function()
+			inst.FontFace = f
+		end)
+	end
+end
+
+function Theme.set(overrides)
+	if type(overrides) ~= "table" then
+		return
+	end
+	for k, v in pairs(overrides) do
+		if Theme.Defaults[k] ~= nil then
+			local c = toColor(v)
+			if c then
+				Theme.Tokens[k] = c
+			end
+		end
+	end
+	Theme.reapply()
+end
+
+function Theme.reset()
+	for k, v in pairs(Theme.Defaults) do
+		Theme.Tokens[k] = toColor(v)
+	end
+	Theme.reapply()
+end
+
+function Theme.overrides()
+	local out = {}
+	for k, v in pairs(Theme.Tokens) do
+		local def = toColor(Theme.Defaults[k])
+		if def and v ~= def then
+			out[k] = "#" .. v:ToHex():upper()
+		end
+	end
+	return out
+end
+
+function Theme.detectFont()
+	task.spawn(function()
+		local ok, width = pcall(function()
+			local params = Instance.new("GetTextBoundsParams")
+			params.Text = "Arawad"
+			params.Size = 12
+			params.Font = Font.new(Theme.FontFamily, Enum.FontWeight.Medium)
+			params.Width = 1000
+			local bounds = Env.TextService:GetTextBoundsAsync(params)
+			return bounds.X
+		end)
+		if not ok or type(width) ~= "number" or width <= 0 then
+			Theme.UseFallbackFont = true
+			Theme.reapplyFonts()
+		end
+	end)
+end
+
+return Theme
+end
+
+__modules["Tooltip"] = function(...)
+local import = ...
+local Theme = import("Theme")
+local State = import("State")
+local Util = import("Util")
+
+local Tooltip = { Frame = nil, Label = nil, Owner = nil, Token = 0, Delay = 0.4 }
+
+local function ensure()
+	local layer = State.Layers.Tooltip
+	if not layer then
+		return false
+	end
+	if Tooltip.Frame and Tooltip.Frame.Parent then
+		return true
+	end
+	local f = Util.new("Frame", {
+		Visible = false,
+		AutomaticSize = Enum.AutomaticSize.XY,
+		Size = UDim2.fromOffset(0, 0),
+		Theme = { BackgroundColor3 = "popup_bg" },
+		Parent = layer,
+	})
+	Util.corner(f, Theme.Sizes.radius_pill)
+	Util.stroke(f, "border")
+	Util.pad(f, 5, 8, 5, 8)
+	Tooltip.Label = Util.text(f, "", "secondary", "text")
+	Tooltip.Label.TextWrapped = false
+	Tooltip.Frame = f
+	return true
+end
+
+local function place()
+	if not Tooltip.Frame then
+		return
+	end
+	local m = Util.mousePos()
+	local vp = Util.viewport()
+	local size = Tooltip.Frame.AbsoluteSize
+	local x = math.min(m.X + 12, vp.X - size.X - 6)
+	local y = m.Y + 16
+	if y + size.Y > vp.Y - 6 then
+		y = m.Y - size.Y - 8
+	end
+	Tooltip.Frame.Position = UDim2.fromOffset(x, y)
+end
+
+function Tooltip.hide(owner)
+	if owner and Tooltip.Owner ~= owner then
+		return
+	end
+	Tooltip.Token = Tooltip.Token + 1
+	Tooltip.Owner = nil
+	if Tooltip.Frame then
+		Tooltip.Frame.Visible = false
+	end
+end
+
+function Tooltip.attach(gui, content, maid)
+	if content == nil or not gui then
+		return
+	end
+	maid:Connect(gui.MouseEnter, function()
+		Tooltip.Token = Tooltip.Token + 1
+		local my = Tooltip.Token
+		Tooltip.Owner = gui
+		task.delay(Tooltip.Delay, function()
+			if Tooltip.Token ~= my or Tooltip.Owner ~= gui or not gui.Parent or State.Destroyed then
+				return
+			end
+			local text = content
+			if type(content) == "function" then
+				local ok, r = Util.safe("Tooltip", content)
+				text = ok and r or nil
+			end
+			if text == nil or tostring(text) == "" or not ensure() then
+				return
+			end
+			Tooltip.Label.Text = tostring(text)
+			Tooltip.Frame.Visible = true
+			place()
+		end)
+	end)
+	maid:Connect(gui.MouseMoved, function()
+		if Tooltip.Owner == gui and Tooltip.Frame and Tooltip.Frame.Visible then
+			place()
+		end
+	end)
+	maid:Connect(gui.MouseLeave, function()
+		Tooltip.hide(gui)
+	end)
+	maid:Give(function()
+		Tooltip.hide(gui)
+	end)
+end
+
+function Tooltip.reset()
+	Tooltip.Token = Tooltip.Token + 1
+	Tooltip.Owner = nil
+	Tooltip.Frame = nil
+	Tooltip.Label = nil
+end
+
+return Tooltip
+end
+
+__modules["Util"] = function(...)
+local import = ...
+local Env = import("Env")
+local Theme = import("Theme")
+local State = import("State")
+local Icons = import("Icons")
+
+local Util = {}
+
+local TweenInfoDefault = TweenInfo.new(Theme.Sizes.tween, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
+function Util.new(class, props, children)
+	local inst = Instance.new(class)
+	local parent = nil
+	if props then
+		if props.TextStyle then
+			Theme.bindFont(inst, props.TextStyle)
+		end
+		if props.Theme then
+			for prop, token in pairs(props.Theme) do
+				Theme.bind(inst, prop, token)
+			end
+		end
+		for k, v in pairs(props) do
+			if k == "Parent" then
+				parent = v
+			elseif k ~= "Theme" and k ~= "TextStyle" then
+				inst[k] = v
+			end
+		end
+	end
+	if children then
+		for _, c in ipairs(children) do
+			c.Parent = inst
+		end
+	end
+	if inst:IsA("GuiObject") and props and props.BorderSizePixel == nil then
+		inst.BorderSizePixel = 0
+	end
+	if parent then
+		inst.Parent = parent
+	end
+	return inst
+end
+
+function Util.frame(parent, props)
+	props = props or {}
+	props.Parent = parent
+	if props.BackgroundTransparency == nil and props.Theme == nil and props.BackgroundColor3 == nil then
+		props.BackgroundTransparency = 1
+	end
+	return Util.new("Frame", props)
+end
+
+function Util.text(parent, text, style, token, props)
+	props = props or {}
+	props.Parent = parent
+	props.Text = text or ""
+	props.BackgroundTransparency = 1
+	props.TextStyle = style or "body"
+	props.Theme = props.Theme or { TextColor3 = token or "text" }
+	if props.TextXAlignment == nil then
+		props.TextXAlignment = Enum.TextXAlignment.Left
+	end
+	if props.Size == nil and props.AutomaticSize == nil then
+		props.AutomaticSize = Enum.AutomaticSize.XY
+		props.Size = UDim2.new(0, 0, 0, 0)
+	end
+	return Util.new("TextLabel", props)
+end
+
+function Util.corner(inst, radius)
+	return Util.new("UICorner", { CornerRadius = UDim.new(0, radius or Theme.Sizes.radius_control), Parent = inst })
+end
+
+function Util.stroke(inst, token, thickness)
+	return Util.new("UIStroke", {
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+		Thickness = thickness or 1,
+		Theme = { Color = token or "border" },
+		Parent = inst,
+	})
+end
+
+function Util.pad(inst, top, right, bottom, left)
+	return Util.new("UIPadding", {
+		PaddingTop = UDim.new(0, top or 0),
+		PaddingRight = UDim.new(0, right or top or 0),
+		PaddingBottom = UDim.new(0, bottom or top or 0),
+		PaddingLeft = UDim.new(0, left or right or top or 0),
+		Parent = inst,
+	})
+end
+
+function Util.list(inst, dir, padding, halign, valign)
+	return Util.new("UIListLayout", {
+		FillDirection = dir == "H" and Enum.FillDirection.Horizontal or Enum.FillDirection.Vertical,
+		Padding = UDim.new(0, padding or 0),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		HorizontalAlignment = halign or Enum.HorizontalAlignment.Left,
+		VerticalAlignment = valign or Enum.VerticalAlignment.Top,
+		Parent = inst,
+	})
+end
+
+function Util.tween(inst, props, duration, style)
+	if State.Destroyed then
+		return nil
+	end
+	local info = TweenInfoDefault
+	if duration or style then
+		info = TweenInfo.new(duration or Theme.Sizes.tween, style or Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	end
+	local ok, tw = pcall(function()
+		return Env.TweenService:Create(inst, info, props)
+	end)
+	if not ok or not tw then
+		for k, v in pairs(props) do
+			pcall(function()
+				inst[k] = v
+			end)
+		end
+		return nil
+	end
+	State.Tweens[tw] = true
+	tw.Completed:Once(function()
+		State.Tweens[tw] = nil
+		tw:Destroy()
+	end)
+	tw:Play()
+	return tw
+end
+
+function Util.cancelTweens()
+	for tw in pairs(State.Tweens) do
+		pcall(function()
+			tw:Cancel()
+			tw:Destroy()
+		end)
+	end
+	State.Tweens = {}
+end
+
+local lastErrorToast = 0
+
+function Util.report(where, err)
+	local text = tostring(err)
+	warn("[ArawadUI] " .. tostring(where) .. ": " .. text)
+	local lib = State.Library
+	if lib and lib.Notify and os.clock() - lastErrorToast > 1 then
+		lastErrorToast = os.clock()
+		pcall(lib.Notify, lib, { Title = tostring(where), Text = text, Type = "error" })
+	end
+end
+
+function Util.safe(where, callback, ...)
+	if type(callback) ~= "function" then
+		return true
+	end
+	local result = table.pack(pcall(callback, ...))
+	if not result[1] then
+		Util.report(where, result[2])
+		return false, result[2]
+	end
+	return true, table.unpack(result, 2, result.n)
+end
+
+function Util.signal()
+	local sig = { _handlers = {} }
+	function sig:Connect(callback)
+		local handle = { Connected = true }
+		self._handlers[handle] = callback
+		function handle.Disconnect()
+			handle.Connected = false
+			sig._handlers[handle] = nil
+		end
+		return handle
+	end
+	function sig:Fire(...)
+		for _, callback in pairs(self._handlers) do
+			Util.safe("Callback", callback, ...)
+		end
+	end
+	function sig:Destroy()
+		self._handlers = {}
+	end
+	return sig
+end
+
+function Util.isPress(input)
+	return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
+end
+
+function Util.isMove(input)
+	return input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch
+end
+
+function Util.inputPos(input)
+	local p = Vector2.new(input.Position.X, input.Position.Y)
+	local ok, inset = pcall(function()
+		return Env.GuiService:GetGuiInset()
+	end)
+	if ok and typeof(inset) == "Vector2" then
+		return p + inset
+	end
+	return p
+end
+
+function Util.mousePos()
+	local ok, p = pcall(function()
+		return Env.UserInputService:GetMouseLocation()
+	end)
+	if ok and typeof(p) == "Vector2" then
+		return p
+	end
+	return Vector2.zero
+end
+
+function Util.drag(target, maid, handlers)
+	local active = nil
+	local startPos = nil
+	maid:Connect(target.InputBegan, function(input)
+		if active or not Util.isPress(input) then
+			return
+		end
+		active = input
+		startPos = Util.inputPos(input)
+		if handlers.onStart then
+			Util.safe("Drag", handlers.onStart, input)
+		end
+	end)
+	maid:Connect(Env.UserInputService.InputChanged, function(input)
+		if not active then
+			return
+		end
+		local touchMatch = input.UserInputType == Enum.UserInputType.Touch and active.UserInputType == Enum.UserInputType.Touch
+		local mouseMatch = input.UserInputType == Enum.UserInputType.MouseMovement and active.UserInputType == Enum.UserInputType.MouseButton1
+		if touchMatch or mouseMatch then
+			local pos = Util.inputPos(input)
+			if handlers.onMove then
+				Util.safe("Drag", handlers.onMove, pos, pos - startPos)
+			end
+		end
+	end)
+	maid:Connect(Env.UserInputService.InputEnded, function(input)
+		if not active then
+			return
+		end
+		if input == active or input.UserInputType == active.UserInputType then
+			local pos = Util.inputPos(input)
+			active = nil
+			if handlers.onEnd then
+				Util.safe("Drag", handlers.onEnd, pos, pos - startPos)
+			end
+		end
+	end)
+end
+
+function Util.hex(c)
+	if typeof(c) ~= "Color3" then
+		return "#FFFFFF"
+	end
+	return "#" .. string.upper(c:ToHex())
+end
+
+function Util.fromHex(s)
+	if type(s) ~= "string" then
+		return nil
+	end
+	local h = string.gsub(s, "^#", "")
+	if not string.match(h, "^%x%x%x%x%x%x$") then
+		return nil
+	end
+	local ok, c = pcall(Color3.fromHex, h)
+	if ok then
+		return c
+	end
+	return nil
+end
+
+function Util.round(v, step)
+	step = step or 1
+	if step <= 0 then
+		return v
+	end
+	local r = math.floor(v / step + 0.5) * step
+	local decimals = 0
+	local s = tostring(step)
+	local dot = string.find(s, "%.")
+	if dot then
+		decimals = #s - dot
+	end
+	if decimals > 0 then
+		local m = 10 ^ decimals
+		r = math.floor(r * m + 0.5) / m
+	end
+	return r
+end
+
+function Util.fmt(n)
+	n = tonumber(n) or 0
+	local negative = n < 0
+	n = math.abs(n)
+	local whole = math.floor(n)
+	local frac = n - whole
+	local s = tostring(whole)
+	local out = string.reverse(string.gsub(string.reverse(s), "(%d%d%d)", "%1,"))
+	out = string.gsub(out, "^,", "")
+	if frac > 0.005 then
+		out = out .. string.sub(string.format("%.2f", frac), 2)
+	end
+	if negative then
+		out = "-" .. out
+	end
+	return out
+end
+
+function Util.utf8sub(s, maxChars)
+	s = tostring(s or "")
+	local ok, len = pcall(utf8.len, s)
+	if not ok or not len then
+		return string.sub(s, 1, maxChars)
+	end
+	if len <= maxChars then
+		return s
+	end
+	local cut = utf8.offset(s, maxChars + 1)
+	if cut then
+		return string.sub(s, 1, cut - 1)
+	end
+	return s
+end
+
+function Util.json(value)
+	local ok, s = pcall(function()
+		return Env.HttpService:JSONEncode(value)
+	end)
+	if ok then
+		return s
+	end
+	return nil, tostring(s)
+end
+
+function Util.unjson(s)
+	if type(s) ~= "string" then
+		return nil
+	end
+	local ok, v = pcall(function()
+		return Env.HttpService:JSONDecode(s)
+	end)
+	if ok then
+		return v
+	end
+	return nil
+end
+
+function Util.glyph(parent, kind, size, token, bgToken)
+	size = size or 12
+	local holder = Util.frame(parent, { Size = UDim2.fromOffset(size, size), Name = "Glyph" })
+	local thick = math.max(1, math.floor(size / 8 + 0.5))
+	local function bar(w, h, x, y, rot)
+		local f = Util.new("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Size = UDim2.fromOffset(w, h),
+			Position = UDim2.new(x, 0, y, 0),
+			Rotation = rot or 0,
+			Theme = { BackgroundColor3 = token or "text" },
+			Parent = holder,
+		})
+		Util.corner(f, math.floor(h / 2))
+		return f
+	end
+	if kind == "close" then
+		bar(size, thick, 0.5, 0.5, 45)
+		bar(size, thick, 0.5, 0.5, -45)
+	elseif kind == "minus" then
+		bar(size * 0.8, thick, 0.5, 0.5, 0)
+	elseif kind == "plus" then
+		bar(size * 0.8, thick, 0.5, 0.5, 0)
+		bar(thick, size * 0.8, 0.5, 0.5, 0)
+	elseif kind == "check" then
+		bar(size * 0.38, thick, 0.32, 0.6, 45)
+		bar(size * 0.72, thick, 0.6, 0.48, -50)
+	elseif kind == "chevron_down" then
+		bar(size * 0.5, thick, 0.36, 0.5, 40)
+		bar(size * 0.5, thick, 0.64, 0.5, -40)
+	elseif kind == "chevron_right" then
+		bar(size * 0.5, thick, 0.5, 0.36, 50)
+		bar(size * 0.5, thick, 0.5, 0.64, -50)
+	elseif kind == "chevron_left" then
+		bar(size * 0.5, thick, 0.5, 0.36, -50)
+		bar(size * 0.5, thick, 0.5, 0.64, 50)
+	elseif kind == "square" then
+		local f = Util.frame(holder, { Size = UDim2.new(0.78, 0, 0.78, 0), Position = UDim2.fromScale(0.5, 0.5), AnchorPoint = Vector2.new(0.5, 0.5) })
+		Util.corner(f, 2)
+		Util.stroke(f, token or "text", thick)
+	elseif kind == "power" then
+		local ring = Util.frame(holder, { Size = UDim2.new(0.8, 0, 0.8, 0), Position = UDim2.fromScale(0.5, 0.56), AnchorPoint = Vector2.new(0.5, 0.5) })
+		Util.corner(ring, size)
+		Util.stroke(ring, token or "text", thick)
+		local gap = Util.new("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0),
+			Size = UDim2.fromOffset(math.max(thick * 3, size * 0.32), size * 0.32),
+			Position = UDim2.new(0.5, 0, 0, 0),
+			Theme = { BackgroundColor3 = bgToken or "panel_bg" },
+			Parent = holder,
+		})
+		gap.Name = "Gap"
+		bar(thick, size * 0.5, 0.5, 0.25, 0)
+	elseif kind == "info" or kind == "warn" then
+		local ring = Util.frame(holder, { Size = UDim2.fromScale(1, 1) })
+		Util.corner(ring, size)
+		Util.stroke(ring, token or "text", thick)
+		Util.text(holder, kind == "info" and "i" or "!", "bold", token or "text", {
+			Size = UDim2.fromScale(1, 1),
+			AutomaticSize = Enum.AutomaticSize.None,
+			TextXAlignment = Enum.TextXAlignment.Center,
+			TextSize = math.max(8, size - 4),
+		})
+	elseif kind == "dot" then
+		local d = Util.frame(holder, { Size = UDim2.new(0.6, 0, 0.6, 0), Position = UDim2.fromScale(0.5, 0.5), AnchorPoint = Vector2.new(0.5, 0.5), Theme = { BackgroundColor3 = token or "text" } })
+		d.BackgroundTransparency = 0
+		Util.corner(d, size)
+	elseif kind == "search" then
+		local ring = Util.frame(holder, { Size = UDim2.new(0.62, 0, 0.62, 0), Position = UDim2.fromScale(0.42, 0.42), AnchorPoint = Vector2.new(0.5, 0.5) })
+		Util.corner(ring, size)
+		Util.stroke(ring, token or "text", thick)
+		bar(size * 0.32, thick, 0.78, 0.78, 45)
+	end
+	return holder
+end
+
+function Util.icon(parent, spec, size, token, fallback)
+	local entry = Icons:Get(spec)
+	if entry then
+		local img = Util.new("ImageLabel", {
+			BackgroundTransparency = 1,
+			Size = UDim2.fromOffset(size, size),
+			ScaleType = Enum.ScaleType.Fit,
+			Theme = { ImageColor3 = token or "text" },
+			Parent = parent,
+		})
+		Icons:Apply(img, entry)
+		return img
+	end
+	if type(fallback) == "string" and #fallback <= 3 then
+		return Util.text(parent, string.upper(fallback), "bold", token or "text", {
+			Size = UDim2.fromOffset(size, size),
+			AutomaticSize = Enum.AutomaticSize.None,
+			TextXAlignment = Enum.TextXAlignment.Center,
+			TextSize = math.max(8, size - 2),
+		})
+	end
+	if type(fallback) == "string" then
+		return Util.glyph(parent, fallback, size, token)
+	end
+	return Util.frame(parent, { Size = UDim2.fromOffset(size, size) })
+end
+
+local buttonStyles = {
+	Default = { bg = "button_bg", border = "button_border", hover = "button_hover", text = "text" },
+	Primary = { bg = "primary_bg", border = "primary_border", hover = "primary_hover", text = "text_strong" },
+	Danger = { bg = "button_bg", border = "red", hover = "button_hover", text = "red" },
+	Ghost = { bg = "button_bg", border = "button_bg", hover = "button_hover", text = "text_secondary" },
+}
+
+function Util.button(parent, opts, maid)
+	opts = opts or {}
+	local style = buttonStyles[opts.Style or "Default"] or buttonStyles.Default
+	local btn = Util.new("TextButton", {
+		AutoButtonColor = false,
+		Text = "",
+		Size = UDim2.fromOffset(opts.Width or 0, opts.Height or 28),
+		AutomaticSize = opts.Width and Enum.AutomaticSize.None or Enum.AutomaticSize.X,
+		Theme = { BackgroundColor3 = style.bg },
+		Parent = parent,
+	})
+	Util.corner(btn, Theme.Sizes.radius_control)
+	local stroke = Util.stroke(btn, style.border)
+	if opts.Style == "Danger" then
+		stroke.Transparency = 0.55
+	end
+	Util.pad(btn, 0, 10, 0, 10)
+	local row = Util.list(btn, "H", 6, Enum.HorizontalAlignment.Center, Enum.VerticalAlignment.Center)
+	row.Parent = btn
+	if opts.Icon then
+		Util.icon(btn, opts.Icon, 13, style.text, opts.IconFallback)
+	end
+	local label = Util.text(btn, opts.Text or "", opts.Style == "Primary" and "semibold" or "body", style.text)
+	label.LayoutOrder = 2
+	local hovering = false
+	local function paint()
+		Theme.bind(btn, "BackgroundColor3", hovering and style.hover or style.bg)
+	end
+	if maid then
+		maid:Connect(btn.MouseEnter, function()
+			hovering = true
+			paint()
+		end)
+		maid:Connect(btn.MouseLeave, function()
+			hovering = false
+			paint()
+		end)
+	end
+	local obj = { Instance = btn, Label = label }
+	function obj.SetText(text)
+		label.Text = tostring(text)
+	end
+	return obj
+end
+
+function Util.popupPanel(parent, size, token)
+	local holder = Util.frame(parent, { Size = size, Name = "Popup" })
+	local shadow = Util.new("Frame", {
+		Size = UDim2.new(1, 10, 1, 12),
+		Position = UDim2.fromOffset(-5, 0),
+		BackgroundTransparency = 0.72,
+		Theme = { BackgroundColor3 = "shadow" },
+		Parent = holder,
+	})
+	Util.corner(shadow, Theme.Sizes.radius_panel + 4)
+	local panel = Util.new("Frame", {
+		Size = UDim2.fromScale(1, 1),
+		Theme = { BackgroundColor3 = token or "popup_bg" },
+		Parent = holder,
+	})
+	Util.corner(panel, Theme.Sizes.radius_panel)
+	Util.stroke(panel, "border")
+	return holder, panel, shadow
+end
+
+function Util.viewport()
+	local cam = workspace.CurrentCamera
+	if cam then
+		return cam.ViewportSize
+	end
+	return Vector2.new(1280, 720)
+end
+
+function Util.pointInside(gui, point)
+	if not gui or not gui.Parent then
+		return false
+	end
+	local p, s = gui.AbsolutePosition, gui.AbsoluteSize
+	return point.X >= p.X and point.X <= p.X + s.X and point.Y >= p.Y and point.Y <= p.Y + s.Y
+end
+
+return Util
+end
+
+__modules["Window"] = function(...)
+local import = ...
+local Theme = import("Theme")
+local State = import("State")
+local Util = import("Util")
+local Maid = import("Maid")
+local Env = import("Env")
+local Icons = import("Icons")
+local Logo = import("Logo")
+local Config = import("Config")
+local Dialog = import("Dialog")
+local Tooltip = import("Tooltip")
+local Popup = import("Popup")
+local Sidebar = import("Sidebar")
+local Tab = import("Tab")
+local Search = import("Search")
+local Link = import("Link/Core")
+
+local Window = {}
+Window.__index = Window
+
+local function toVector(v, fallback)
+	if typeof(v) == "Vector2" then
+		return v
+	end
+	if typeof(v) == "UDim2" then
+		return Vector2.new(v.X.Offset, v.Y.Offset)
+	end
+	if type(v) == "table" then
+		local x = tonumber(v.X or v[1])
+		local y = tonumber(v.Y or v[2])
+		if x and y then
+			return Vector2.new(x, y)
+		end
+	end
+	return fallback
+end
+
+local function keyFrom(v, fallback)
+	if typeof(v) == "EnumItem" then
+		return v
+	end
+	if type(v) == "string" then
+		local ok, k = pcall(function()
+			return Enum.KeyCode[v]
+		end)
+		if ok and k then
+			return k
+		end
+	end
+	return fallback
+end
+
+function Window.new(library, opts)
+	opts = opts or {}
+	local self = setmetatable({
+		Library = library,
+		Options = opts,
+		Maid = Maid.new(),
+		Tabs = {},
+		Index = {},
+		Selected = nil,
+		Visible = true,
+		Minimized = false,
+		Maximized = false,
+		SearchEnabled = opts.Search == true,
+	}, Window)
+	Config.Folder = tostring(opts.ConfigFolder or "ArawadHub")
+	local ui = Config.readUi()
+	self.ToggleKey = keyFrom(ui.toggleKey, nil) or keyFrom(opts.ToggleKey, Enum.KeyCode.RightShift)
+
+	local vp = Util.viewport()
+	local minSize = toVector(opts.MinSize, Vector2.new(620, 420))
+	minSize = Vector2.new(math.min(minSize.X, vp.X - 20), math.min(minSize.Y, vp.Y - 20))
+	local size = toVector(opts.Size, Vector2.new(780, 520))
+	size = Vector2.new(math.clamp(size.X, minSize.X, math.max(minSize.X, vp.X - 20)), math.clamp(size.Y, minSize.Y, math.max(minSize.Y, vp.Y - 20)))
+	self.MinSize = minSize
+
+	local main = Util.new("Frame", {
+		Name = "Window",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(size.X, size.Y),
+		Active = true,
+		Theme = { BackgroundColor3 = "app_bg" },
+		Parent = State.Layers.Windows,
+	})
+	Util.corner(main, Theme.Sizes.radius_panel)
+	Util.stroke(main, "border")
+	self.Maid:Give(main)
+	self.Main = main
+
+	local titlebar = Util.new("Frame", {
+		Size = UDim2.new(1, 0, 0, Theme.Sizes.titlebar),
+		Active = true,
+		Theme = { BackgroundColor3 = "titlebar_bg" },
+		Parent = main,
+	})
+	Util.corner(titlebar, Theme.Sizes.radius_panel)
+	Util.new("Frame", { Size = UDim2.new(1, 0, 0, 12), Position = UDim2.new(0, 0, 1, -12), Theme = { BackgroundColor3 = "titlebar_bg" }, Parent = titlebar })
+	Util.new("Frame", { Size = UDim2.new(1, 0, 0, 1), Position = UDim2.new(0, 0, 1, -1), Theme = { BackgroundColor3 = "border" }, ZIndex = 2, Parent = titlebar })
+	self.Titlebar = titlebar
+
+	local logoRight = tostring(opts.LogoPosition or "Left") == "Right"
+	local brand = Util.frame(titlebar, {
+		Size = UDim2.new(0.6, 0, 1, 0),
+		AnchorPoint = Vector2.new(logoRight and 1 or 0, 0),
+		Position = logoRight and UDim2.new(1, -12, 0, 0) or UDim2.fromOffset(12, 0),
+		ZIndex = 2,
+	})
+	Util.list(brand, "H", 8, logoRight and Enum.HorizontalAlignment.Right or Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+	self.LogoHolder = Util.frame(brand, { Size = UDim2.fromOffset(0, 18), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = logoRight and 3 or 1 })
+	self.VersionLabel = Util.text(brand, tostring(opts.Version or ""), "mono_tiny", "text_muted", { LayoutOrder = 2 })
+	self.VersionLabel.Visible = opts.Version ~= nil
+	local dot = Util.new("Frame", {
+		Size = UDim2.fromOffset(6, 6),
+		Theme = { BackgroundColor3 = "text_faint" },
+		LayoutOrder = logoRight and 1 or 3,
+		Parent = brand,
+	})
+	Util.corner(dot, 3)
+	self.StatusDot = dot
+	Tooltip.attach(dot, function()
+		local st = Link:GetState()
+		local reason = Link:GetError()
+		return "Arawad Link: " .. st .. (reason and (" (" .. reason .. ")") or "")
+	end, self.Maid)
+
+	local buttons = Util.frame(titlebar, {
+		Size = UDim2.new(0, 3 * 28 + 2 * 6, 0, 28),
+		AnchorPoint = Vector2.new(logoRight and 0 or 1, 0.5),
+		Position = logoRight and UDim2.new(0, 8, 0.5, 0) or UDim2.new(1, -8, 0.5, 0),
+		ZIndex = 2,
+	})
+	Util.list(buttons, "H", 6, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+	self.WindowButtons = buttons
+	local function winButton(kind, order, tip, hoverToken)
+		local b = Util.new("TextButton", {
+			Text = "",
+			AutoButtonColor = false,
+			Size = UDim2.fromOffset(28, 28),
+			BackgroundTransparency = 1,
+			Theme = { BackgroundColor3 = "button_hover" },
+			LayoutOrder = order,
+			Parent = buttons,
+		})
+		Util.corner(b, Theme.Sizes.radius_control)
+		local s = Util.stroke(b, "border_faint")
+		s.Transparency = 0.2
+		local g = Util.glyph(b, kind, kind == "square" and 10 or 11, "text_secondary")
+		g.AnchorPoint = Vector2.new(0.5, 0.5)
+		g.Position = UDim2.fromScale(0.5, 0.5)
+		self.Maid:Connect(b.MouseEnter, function()
+			b.BackgroundTransparency = 0
+			if hoverToken then
+				Theme.bind(b, "BackgroundColor3", hoverToken)
+			end
+		end)
+		self.Maid:Connect(b.MouseLeave, function()
+			b.BackgroundTransparency = 1
+			Theme.bind(b, "BackgroundColor3", "button_hover")
+		end)
+		Tooltip.attach(b, tip, self.Maid)
+		return b
+	end
+	local minBtn = winButton("minus", 1, "Minimize")
+	local maxBtn = winButton("square", 2, "Maximize")
+	local closeBtn = winButton("close", 3, "Close", "button_hover")
+	self.Maid:Connect(minBtn.Activated, function()
+		self:Minimize()
+	end)
+	self.Maid:Connect(maxBtn.Activated, function()
+		self:ToggleMaximize()
+	end)
+	self.Maid:Connect(closeBtn.Activated, function()
+		Dialog.show({
+			Title = "Close " .. tostring(opts.Title or "window"),
+			Text = "This unloads the UI and stops the Arawad Link. Continue?",
+			Buttons = {
+				{ Text = "Cancel" },
+				{
+					Text = "Close",
+					Style = "Danger",
+					Callback = function()
+						self.Library:Destroy()
+					end,
+				},
+			},
+		})
+	end)
+
+	local dragStart, posStart
+	Util.drag(titlebar, self.Maid, {
+		onStart = function(input)
+			local at = Util.inputPos(input)
+			if self.Maximized or Util.pointInside(self.WindowButtons, at) then
+				return
+			end
+			dragStart = at
+			posStart = main.AbsolutePosition + main.AbsoluteSize / 2
+		end,
+		onMove = function(pos)
+			if not dragStart or self.Maximized then
+				return
+			end
+			local target = posStart + (pos - dragStart)
+			local view = Util.viewport()
+			target = Vector2.new(math.clamp(target.X, 40, view.X - 40), math.clamp(target.Y, 20, view.Y - 20))
+			main.Position = UDim2.fromOffset(target.X, target.Y)
+		end,
+		onEnd = function()
+			dragStart = nil
+		end,
+	})
+
+	local body = Util.frame(main, { Size = UDim2.new(1, 0, 1, -Theme.Sizes.titlebar), Position = UDim2.fromOffset(0, Theme.Sizes.titlebar) })
+	self.Body = body
+	self.Sidebar = Sidebar.new(self, body, opts)
+	local content = Util.frame(body, {
+		Size = UDim2.new(1, -self.Sidebar.Width, 1, 0),
+		Position = UDim2.fromOffset(self.Sidebar.Width, 0),
+		ClipsDescendants = true,
+	})
+	self.Content = content
+
+	if opts.Resizable ~= false then
+		local grip = Util.new("TextButton", {
+			Text = "",
+			AutoButtonColor = false,
+			BackgroundTransparency = 1,
+			Size = UDim2.fromOffset(16, 16),
+			AnchorPoint = Vector2.new(1, 1),
+			Position = UDim2.new(1, -2, 1, -2),
+			ZIndex = 20,
+			Parent = main,
+		})
+		for i = 1, 2 do
+			local line = Util.new("Frame", {
+				Size = UDim2.fromOffset(i == 1 and 10 or 5, 1),
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = UDim2.fromOffset(i == 1 and 9 or 12, i == 1 and 9 or 12),
+				Rotation = -45,
+				Theme = { BackgroundColor3 = "text_faint" },
+				Parent = grip,
+			})
+			line.Name = "Line"
+		end
+		local sizeStart, gripStart, centerStart
+		Util.drag(grip, self.Maid, {
+			onStart = function(input)
+				if self.Maximized then
+					return
+				end
+				gripStart = Util.inputPos(input)
+				sizeStart = main.AbsoluteSize
+				centerStart = main.AbsolutePosition
+			end,
+			onMove = function(pos)
+				if not gripStart or self.Maximized then
+					return
+				end
+				local view = Util.viewport()
+				local d = pos - gripStart
+				local w = math.clamp(sizeStart.X + d.X, self.MinSize.X, view.X - 8)
+				local h = math.clamp(sizeStart.Y + d.Y, self.MinSize.Y, view.Y - 8)
+				main.Size = UDim2.fromOffset(w, h)
+				main.Position = UDim2.fromOffset(centerStart.X + w / 2, centerStart.Y + h / 2)
+			end,
+			onEnd = function()
+				gripStart = nil
+			end,
+		})
+	end
+
+	local mini = Util.new("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		Visible = false,
+		Size = UDim2.fromOffset(44, 44),
+		Position = UDim2.fromOffset(24, 120),
+		Theme = { BackgroundColor3 = "panel_bg" },
+		Parent = State.Layers.Windows,
+	})
+	Util.corner(mini, Theme.Sizes.radius_panel)
+	Util.stroke(mini, "border")
+	self.Maid:Give(mini)
+	self.MiniButton = mini
+	self.MiniContent = Util.frame(mini, { Size = UDim2.fromScale(1, 1) })
+	local miniStart, miniPos, moved = nil, nil, false
+	Util.drag(mini, self.Maid, {
+		onStart = function(input)
+			miniStart = Util.inputPos(input)
+			miniPos = mini.AbsolutePosition
+			moved = false
+		end,
+		onMove = function(pos)
+			if not miniStart then
+				return
+			end
+			local d = pos - miniStart
+			if d.Magnitude > 4 then
+				moved = true
+			end
+			local view = Util.viewport()
+			mini.Position = UDim2.fromOffset(math.clamp(miniPos.X + d.X, 0, view.X - 44), math.clamp(miniPos.Y + d.Y, 0, view.Y - 44))
+		end,
+		onEnd = function()
+			miniStart = nil
+			if not moved then
+				self:Restore()
+			end
+		end,
+	})
+
+	self.Maid:Connect(Env.UserInputService.InputBegan, function(input, processed)
+		if processed or Env.UserInputService:GetFocusedTextBox() then
+			return
+		end
+		if input.KeyCode == self.ToggleKey then
+			self:SetVisible(not self.Visible)
+		elseif input.KeyCode == Enum.KeyCode.K and self.SearchEnabled then
+			local uis = Env.UserInputService
+			if uis:IsKeyDown(Enum.KeyCode.LeftControl) or uis:IsKeyDown(Enum.KeyCode.RightControl) then
+				Search.open(self)
+			end
+		end
+	end)
+
+	self:_SetTextLogo()
+	self:_RenderMini()
+	if ui.sidebarCollapsed then
+		self.Sidebar:SetCollapsed(true)
+	end
+	self.Maid:Give(Link:OnState(function(state)
+		local token = state == "Linked" and "green" or (state == "Connecting" and "amber" or (state == "Error" and "red" or "text_faint"))
+		Theme.bind(dot, "BackgroundColor3", token)
+	end))
+	if opts.Logo or opts.LogoUrl or opts.LogoBase64 or opts.LogoAssetId then
+		self:SetLogo({ Logo = opts.Logo, Url = opts.LogoUrl, Base64 = opts.LogoBase64, AssetId = opts.LogoAssetId, Version = opts.LogoVersion })
+	end
+	if opts.AutoLoadConfig ~= false then
+		self.Maid:Give(task.delay(tonumber(opts.AutoLoadDelay) or 1, function()
+			self:LoadAutoload()
+		end))
+	end
+	return self
+end
+
+function Window:_SetTextLogo()
+	for _, c in ipairs(self.LogoHolder:GetChildren()) do
+		c:Destroy()
+	end
+	self.LogoHolder.Size = UDim2.fromOffset(0, 18)
+	self.LogoHolder.AutomaticSize = Enum.AutomaticSize.X
+	local row = Util.frame(self.LogoHolder, { Size = UDim2.fromOffset(0, 18), AutomaticSize = Enum.AutomaticSize.X })
+	Util.list(row, "H", 2, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+	local text = tostring(self.Options.LogoText or "ARAWAD")
+	for i = 1, #text do
+		Util.text(row, string.sub(text, i, i), "bold", "text_strong", { LayoutOrder = i, TextSize = 13 })
+	end
+	self.LogoImage = nil
+end
+
+function Window:_SetImageLogo(result)
+	for _, c in ipairs(self.LogoHolder:GetChildren()) do
+		c:Destroy()
+	end
+	local h = tonumber(self.Options.LogoHeight) or 14
+	local w
+	if result.Width and result.Height and result.Height > 0 then
+		w = math.floor(h * result.Width / result.Height + 0.5)
+	else
+		w = tonumber(self.Options.LogoWidth) or h * 5
+	end
+	self.LogoHolder.AutomaticSize = Enum.AutomaticSize.None
+	self.LogoHolder.Size = UDim2.fromOffset(w, h)
+	self.LogoImage = Util.new("ImageLabel", {
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 1),
+		ScaleType = Enum.ScaleType.Fit,
+		Image = result.Image,
+		Parent = self.LogoHolder,
+	})
+	self.LogoResult = result
+	self:_RenderMini()
+end
+
+function Window:SetLogo(source)
+	local opts = {}
+	if type(source) == "table" then
+		opts = {
+			Logo = source.Logo,
+			Url = source.Url,
+			Base64 = source.Base64,
+			AssetId = source.AssetId,
+			Version = source.Version or self.Options.LogoVersion,
+		}
+	else
+		opts = { Logo = source, Version = self.Options.LogoVersion }
+	end
+	opts.Folder = self.Options.ConfigFolder or "ArawadHub"
+	self.Maid:Give(task.spawn(function()
+		local ok, result = Util.safe("Logo", Logo.resolve, opts)
+		if State.Destroyed or not self.LogoHolder.Parent then
+			return
+		end
+		if ok and result then
+			self:_SetImageLogo(result)
+		else
+			self:_SetTextLogo()
+		end
+	end))
+	return self
+end
+
+function Window:_RenderMini()
+	for _, c in ipairs(self.MiniContent:GetChildren()) do
+		c:Destroy()
+	end
+	local entry = Icons:Get(self.Options.Icon)
+	if entry then
+		local img = Util.new("ImageLabel", {
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, -14, 1, -14),
+			Position = UDim2.fromOffset(7, 7),
+			ScaleType = Enum.ScaleType.Fit,
+			Parent = self.MiniContent,
+		})
+		Icons:Apply(img, entry)
+	elseif self.LogoResult then
+		Util.new("ImageLabel", {
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, -10, 1, -10),
+			Position = UDim2.fromOffset(5, 5),
+			ScaleType = Enum.ScaleType.Fit,
+			Image = self.LogoResult.Image,
+			Parent = self.MiniContent,
+		})
+	else
+		Util.text(self.MiniContent, string.sub(tostring(self.Options.LogoText or "ARAWAD"), 1, 1), "big", "text_strong", {
+			Size = UDim2.fromScale(1, 1),
+			AutomaticSize = Enum.AutomaticSize.None,
+			TextXAlignment = Enum.TextXAlignment.Center,
+		})
+	end
+end
+
+function Window:_OnSidebarWidth(w)
+	Util.tween(self.Content, { Position = UDim2.fromOffset(w, 0), Size = UDim2.new(1, -w, 1, 0) })
+end
+
+function Window:_SaveUi(patch)
+	Config.writeUi(patch)
+end
+
+function Window:_OnHeaderToggle(on, subtitle)
+	if Link.AutoStatus then
+		Link:SetStatus({ State = on and "farming" or "idle", Text = subtitle, Color = on and "green" or "gray" })
+	end
+end
+
+function Window:_IndexElement(element)
+	local tab = element.Section and element.Section.Tab
+	if tab then
+		table.insert(self.Index, { element = element, tab = tab })
+	end
+end
+
+function Window:_UnindexElement(element)
+	for i = #self.Index, 1, -1 do
+		if self.Index[i].element == element then
+			table.remove(self.Index, i)
+		end
+	end
+end
+
+function Window:AddGroup(name, opts)
+	self.Sidebar:AddGroup(name, opts)
+	return self
+end
+
+function Window:AddTab(opts)
+	if type(opts) == "string" then
+		opts = { Name = opts }
+	end
+	local ok, tab = Util.safe("AddTab", Tab.new, self, opts or {})
+	if not ok then
+		return nil
+	end
+	table.insert(self.Tabs, tab)
+	if not self.Selected and tab.Visible then
+		self:SelectTab(tab)
+	end
+	return tab
+end
+
+function Window:GetTab(name)
+	for _, t in ipairs(self.Tabs) do
+		if t.Name == name then
+			return t
+		end
+	end
+	return nil
+end
+
+function Window:SelectTab(target)
+	local tab = target
+	if type(target) == "string" then
+		tab = self:GetTab(target)
+	end
+	if type(tab) ~= "table" or tab.Destroyed then
+		return self
+	end
+	Popup.close()
+	if self.Selected and self.Selected ~= tab and self.Selected.Page then
+		self.Selected.Page.Visible = false
+	end
+	self.Selected = tab
+	tab.Page.Visible = true
+	tab.Page.Position = UDim2.fromOffset(0, 8)
+	Util.tween(tab.Page, { Position = UDim2.fromOffset(0, 0) })
+	self.Sidebar:Refresh()
+	return self
+end
+
+function Window:SelectFirst()
+	for _, t in ipairs(self.Tabs) do
+		if t.Visible and not t.Destroyed then
+			self:SelectTab(t)
+			return
+		end
+	end
+	self.Selected = nil
+end
+
+function Window:RemoveTab(name)
+	local tab = type(name) == "table" and name or self:GetTab(name)
+	if tab then
+		tab:Destroy()
+	end
+	return self
+end
+
+function Window:_ForgetTab(tab)
+	for i, t in ipairs(self.Tabs) do
+		if t == tab then
+			table.remove(self.Tabs, i)
+			break
+		end
+	end
+	for i = #self.Index, 1, -1 do
+		if self.Index[i].tab == tab then
+			table.remove(self.Index, i)
+		end
+	end
+	self.Sidebar:RemoveTab(tab)
+	if self.Selected == tab then
+		self.Selected = nil
+		self:SelectFirst()
+	end
+end
+
+function Window:SetSidebarHeader(opts)
+	return self.Sidebar:SetHeader(opts)
+end
+
+function Window:AddFooterStat(name, getter)
+	return self.Sidebar:AddFooterStat(name, getter)
+end
+
+function Window:EnableSearch(open)
+	self.SearchEnabled = true
+	if open then
+		Search.open(self)
+	end
+	return self
+end
+
+function Window:SetToggleKey(key)
+	local k = keyFrom(key, nil)
+	if k then
+		self.ToggleKey = k
+		Config.writeUi({ toggleKey = k.Name })
+	end
+	return self
+end
+
+function Window:SetVisible(b)
+	self.Visible = b ~= false
+	self.Main.Visible = self.Visible and not self.Minimized
+	self.MiniButton.Visible = self.Visible and self.Minimized
+	if not self.Visible then
+		Popup.close()
+		Tooltip.hide()
+	end
+	return self
+end
+
+function Window:Toggle()
+	return self:SetVisible(not self.Visible)
+end
+
+function Window:Minimize()
+	self.Minimized = true
+	Popup.close()
+	local p = self.Main.AbsolutePosition
+	self.MiniButton.Position = UDim2.fromOffset(math.max(0, p.X), math.max(0, p.Y))
+	return self:SetVisible(true)
+end
+
+function Window:Restore()
+	self.Minimized = false
+	return self:SetVisible(true)
+end
+
+function Window:ToggleMaximize()
+	if self.Maximized then
+		self.Maximized = false
+		self.Main.Size = self._PrevSize or self.Main.Size
+		self.Main.Position = self._PrevPos or UDim2.fromScale(0.5, 0.5)
+	else
+		self.Maximized = true
+		self._PrevSize = self.Main.Size
+		self._PrevPos = self.Main.Position
+		self.Main.Position = UDim2.fromScale(0.5, 0.5)
+		self.Main.Size = UDim2.new(1, -16, 1, -16)
+	end
+	return self
+end
+
+function Window:LoadAutoload()
+	local name = Config.getAutoload()
+	if not name then
+		return false
+	end
+	local ok, err = Config.load(name)
+	if ok then
+		self.Library:Notify({ Title = "Config", Text = "Loaded " .. name, Type = "success", Duration = 3 })
+	else
+		self.Library:Notify({ Title = "Config", Text = tostring(err), Type = "warning" })
+	end
+	return ok
+end
+
+function Window:AddConfigTab(opts)
+	return import("ConfigTab").build(self, opts or {})
+end
+
+function Window:AddLinkTab(opts)
+	return import("LinkTab").build(self, opts or {})
+end
+
+function Window:Notify(opts)
+	return self.Library:Notify(opts)
+end
+
+function Window:Dialog(opts)
+	return self.Library:Dialog(opts)
+end
+
+function Window:Destroy()
+	if self.Destroyed then
+		return
+	end
+	self.Destroyed = true
+	for i = #self.Tabs, 1, -1 do
+		self.Tabs[i]:Destroy()
+	end
+	self.Maid:Cleanup()
+end
+
+return Window
+end
+
+__modules["init"] = function(...)
+local import = ...
+local Env = import("Env")
+local State = import("State")
+local Theme = import("Theme")
+local Util = import("Util")
+local Icons = import("Icons")
+local Notify = import("Notify")
+local Dialog = import("Dialog")
+local Tooltip = import("Tooltip")
+local Popup = import("Popup")
+local Config = import("Config")
+local Perf = import("Perf")
+local Link = import("Link/Core")
+local Window = import("Window")
+
+local ArawadUI = {
+	Version = "1.0.0",
+	Flags = State.Flags,
+	Theme = Theme,
+	Icons = Icons,
+	Link = Link,
+	Windows = State.Windows,
+}
+
+do
+	local genv = Env.genv()
+	local previous = rawget(genv, "ArawadUI")
+	if type(previous) == "table" and type(previous.Destroy) == "function" and previous ~= ArawadUI then
+		pcall(previous.Destroy, previous)
+	end
+	genv.ArawadUI = ArawadUI
+end
+
+State.Library = ArawadUI
+
+local function layer(name, z)
+	return Util.new("Frame", {
+		Name = name,
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 1),
+		ZIndex = z,
+		Parent = State.Gui,
+	})
+end
+
+function ArawadUI:_EnsureGui()
+	if State.Gui and State.Gui.Parent then
+		return State.Gui
+	end
+	local gui = Instance.new("ScreenGui")
+	gui.Name = Env.randomName()
+	gui.ResetOnSpawn = false
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	gui.IgnoreGuiInset = true
+	gui.DisplayOrder = 2147483000
+	pcall(function()
+		gui.ScreenInsets = Enum.ScreenInsets.None
+	end)
+	State.Gui = gui
+	State.Layers.Windows = layer("Windows", 1)
+	State.Layers.Overlay = layer("Overlay", 50)
+	State.Layers.Dialog = layer("Dialog", 100)
+	local notify = layer("Notify", 200)
+	notify.AnchorPoint = Vector2.new(1, 1)
+	notify.Position = UDim2.new(1, -16, 1, -16)
+	notify.Size = UDim2.new(0, 300, 1, -32)
+	Util.list(notify, "V", 8, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Bottom)
+	State.Layers.Notify = notify
+	State.Layers.Tooltip = layer("Tooltip", 300)
+	if not Env.mountGui(gui) then
+		warn("[ArawadUI] could not parent the interface")
+	end
+	Theme.detectFont()
+	Perf.start()
+	return gui
+end
+
+function ArawadUI:CreateWindow(opts)
+	State.Destroyed = false
+	self:_EnsureGui()
+	local ok, window = Util.safe("CreateWindow", Window.new, self, opts or {})
+	if not ok then
+		return nil
+	end
+	table.insert(State.Windows, window)
+	return window
+end
+
+function ArawadUI:Notify(opts)
+	if not State.Gui then
+		self:_EnsureGui()
+	end
+	return Notify.show(opts)
+end
+
+function ArawadUI:Dialog(opts)
+	if not State.Gui then
+		self:_EnsureGui()
+	end
+	return Dialog.show(opts)
+end
+
+function ArawadUI:SetTheme(tokens)
+	Theme.set(tokens)
+	return self
+end
+
+function ArawadUI:ResetTheme()
+	Theme.reset()
+	return self
+end
+
+function ArawadUI:RegisterIcon(name, image, offset, size)
+	return Icons:Register(name, image, offset, size)
+end
+
+function ArawadUI:SaveConfig(name)
+	return Config.save(name)
+end
+
+function ArawadUI:LoadConfig(name)
+	return Config.load(name)
+end
+
+function ArawadUI:DeleteConfig(name)
+	return Config.delete(name)
+end
+
+function ArawadUI:ListConfigs()
+	return Config.list()
+end
+
+function ArawadUI:SetConfigFolder(folder)
+	Config.Folder = tostring(folder or "ArawadHub")
+	return self
+end
+
+function ArawadUI:Destroy()
+	if State.Destroyed then
+		return
+	end
+	State.Destroyed = true
+	pcall(function()
+		Link:Destroy()
+	end)
+	Popup.close()
+	Dialog.closeAll()
+	Notify.clear()
+	for i = #State.Windows, 1, -1 do
+		pcall(State.Windows[i].Destroy, State.Windows[i])
+		State.Windows[i] = nil
+	end
+	Util.cancelTweens()
+	Perf.stop()
+	Tooltip.reset()
+	Theme.clear()
+	for k in pairs(State.FlagObjects) do
+		State.FlagObjects[k] = nil
+	end
+	if State.Gui then
+		pcall(function()
+			State.Gui:Destroy()
+		end)
+	end
+	State.Gui = nil
+	State.Layers = {}
+	local genv = Env.genv()
+	if rawget(genv, "ArawadUI") == self then
+		genv.ArawadUI = nil
+	end
+end
+
+ArawadUI.Unload = ArawadUI.Destroy
+
+return ArawadUI
+end
+
+return __import("init")
