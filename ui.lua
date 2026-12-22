@@ -532,113 +532,67 @@ end
 
 __modules["Dialog"] = function(...)
 local import = ...
-local Theme = import("Theme")
 local State = import("State")
 local Util = import("Util")
 local Maid = import("Maid")
-local Env = import("Env")
+local PopupWindow = import("PopupWindow")
 
 local Dialog = { Open = {} }
 
 function Dialog.show(opts)
 	opts = opts or {}
-	local layer = State.Layers.Dialog
-	if not layer then
+	if not State.Layers.Popups then
 		return nil
 	end
-	local maid = Maid.new()
-	local closed = false
-	local obj = {}
-	local function close()
-		if closed then
-			return
-		end
-		closed = true
-		Dialog.Open[obj] = nil
-		maid:Cleanup()
-	end
-	obj.Close = close
-	Dialog.Open[obj] = true
-
-	local backdrop = maid:Give(Util.new("TextButton", {
-		Text = "",
-		AutoButtonColor = false,
-		Size = UDim2.fromScale(1, 1),
-		BackgroundTransparency = 0.45,
-		Theme = { BackgroundColor3 = "backdrop" },
-		Parent = layer,
-	}))
-	maid:Connect(backdrop.Activated, close)
-
 	local width = math.min(tonumber(opts.Width) or 420, Util.viewport().X - 32)
-	local holder, panel, shadow = Util.popupPanel(layer, UDim2.fromOffset(width, 0), "panel_bg", 6)
-	maid:Give(holder)
-	holder.AnchorPoint = Vector2.new(0.5, 0.5)
-	holder.Position = UDim2.fromScale(0.5, 0.5)
-	panel.Size = UDim2.new(1, 0, 0, 0)
-	panel.AutomaticSize = Enum.AutomaticSize.Y
-	maid:Connect(panel:GetPropertyChangedSignal("AbsoluteSize"), function()
-		holder.Size = UDim2.fromOffset(width, panel.AbsoluteSize.Y)
-	end)
-	panel:FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(0, Theme.Sizes.radius_modal)
-	if shadow then
-		shadow:SetRadius(Theme.Sizes.radius_modal)
+	local popup = PopupWindow.new(State.Library, {
+		Title = opts.Title or "",
+		Size = Vector2.new(width, 0),
+		Modal = true,
+		Anchor = "Center",
+		Closable = opts.Closable ~= false,
+		CloseOnEscape = opts.CloseOnEscape ~= false,
+		CloseOnOutsideClick = opts.CloseOnOutsideClick ~= false,
+		DestroyOnClose = true,
+		Draggable = opts.Draggable ~= false,
+		Density = "Comfortable",
+	})
+	if not popup then
+		return nil
 	end
-	Util.pad(panel, 16, 16, 16, 16)
-	Util.list(panel, "V", 12)
-
-	local head = Util.frame(panel, { Size = UDim2.new(1, 0, 0, 20), LayoutOrder = 1 })
-	Util.text(head, tostring(opts.Title or ""), "title", "text_strong", {
-		Size = UDim2.new(1, -24, 1, 0),
-		AutomaticSize = Enum.AutomaticSize.None,
-		TextTruncate = Enum.TextTruncate.AtEnd,
-	})
-	local x = Util.new("TextButton", {
-		Text = "",
-		AutoButtonColor = false,
-		BackgroundTransparency = 1,
-		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.new(1, 0, 0.5, 0),
-		Size = UDim2.fromOffset(20, 20),
-		Parent = head,
-	})
-	local g = Util.glyph(x, "close", 10, "text_muted")
-	g.Position = UDim2.fromOffset(5, 5)
-	maid:Connect(x.Activated, close)
-
+	local obj = { Popup = popup }
+	function obj.Close()
+		popup:Close()
+	end
+	Dialog.Open[obj] = true
+	popup:OnClosed(function()
+		Dialog.Open[obj] = nil
+	end)
+	local custom = popup:_CustomContent()
 	if opts.Text and tostring(opts.Text) ~= "" then
-		Util.text(panel, tostring(opts.Text), "body", "text_secondary", {
+		Util.text(custom, tostring(opts.Text), "body", "text_secondary", {
 			Size = UDim2.new(1, 0, 0, 0),
 			AutomaticSize = Enum.AutomaticSize.Y,
 			TextWrapped = true,
-			LayoutOrder = 2,
+			LayoutOrder = 1,
 		})
 	end
 	if type(opts.Build) == "function" then
-		local content = Util.frame(panel, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3 })
-		Util.safe("Dialog", opts.Build, content, maid)
+		local content = Util.frame(custom, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2 })
+		local buildMaid = Maid.new()
+		popup.Maid:Give(buildMaid)
+		Util.safe("Dialog", opts.Build, content, buildMaid, popup)
 	end
-
 	local buttons = opts.Buttons
 	if type(buttons) ~= "table" or #buttons == 0 then
 		buttons = { { Text = "OK", Style = "Primary" } }
 	end
-	local footer = Util.frame(panel, { Size = UDim2.new(1, 0, 0, 28), LayoutOrder = 4 })
-	Util.list(footer, "H", 8, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center)
+	local row = {}
 	for i, b in ipairs(buttons) do
-		local btn = Util.button(footer, { Text = tostring(b.Text or "OK"), Style = b.Style or "Default" }, maid)
-		btn.Instance.LayoutOrder = i
-		maid:Connect(btn.Instance.Activated, function()
-			close()
-			Util.safe("Dialog", b.Callback)
-		end)
+		row[i] = { Text = b.Text or "OK", Style = b.Style or "Default", Callback = b.Callback, CloseOnClick = b.CloseOnClick ~= false }
 	end
-
-	maid:Connect(Env.UserInputService.InputBegan, function(input)
-		if input.KeyCode == Enum.KeyCode.Escape then
-			close()
-		end
-	end)
+	popup:AddButtonRow(row)
+	popup:Open()
 	return obj
 end
 
@@ -646,6 +600,7 @@ function Dialog.closeAll()
 	for obj in pairs(Dialog.Open) do
 		obj.Close()
 	end
+	Dialog.Open = {}
 end
 
 return Dialog
@@ -2028,39 +1983,84 @@ local import = ...
 local Theme = import("Theme")
 local Util = import("Util")
 local Popup = import("Popup")
+local Tooltip = import("Tooltip")
+local ImageLoader = import("ImageLoader")
 local Base = import("Elements/Base")
 
-local VISIBLE_ROWS = 6
+local MAX_LIST_H = 240
 local SEARCH_AFTER = 8
+local MAX_STACK = 3
+
+local function normalizeOption(o)
+	if type(o) == "table" then
+		local text = o.Text or o.Name or o.Title or o.Value
+		if text == nil then
+			return nil
+		end
+		local value = o.Value
+		if value == nil then
+			value = text
+		end
+		return {
+			Text = tostring(text),
+			Value = value,
+			Key = tostring(value),
+			Image = o.Image,
+			ImageSize = tonumber(o.ImageSize),
+			Description = o.Description and tostring(o.Description) or nil,
+			Disabled = o.Disabled == true,
+		}
+	end
+	if o == nil then
+		return nil
+	end
+	return { Text = tostring(o), Value = tostring(o), Key = tostring(o) }
+end
 
 local function new(section, opts)
 	opts = opts or {}
 	local multi = opts.Multi == true or opts.Multiple == true
 	local options = {}
+	local byKey = {}
 	local self = Base.create(section, opts, "Dropdown", "inline")
 	local M = self.Metrics
 	local width = math.max(tonumber(opts.Width) or M.control_w, M.control_min_w)
-	local ITEM_H = M.item_h
-	local MAX_H = VISIBLE_ROWS * (ITEM_H + 2) + 8
+	local imagePosition = opts.ImagePosition == "Right" and "Right" or "Left"
+	local imageShape = (opts.ImageShape == "Circle" or opts.ImageShape == "Square") and opts.ImageShape or "Rounded"
+	local defaultImageSize = tonumber(opts.ImageSize) or 20
+	local showImageInButton = opts.ShowImageInButton ~= false
+	local warned = false
+	local pad = M.name == "Compact" and 8 or 12
 
 	local button = Util.new("TextButton", {
 		Text = "",
 		AutoButtonColor = false,
+		ClipsDescendants = true,
 		Size = UDim2.fromOffset(width, M.control_h),
 		Theme = { BackgroundColor3 = "button_bg" },
 		Parent = self.Control,
 	})
 	Util.corner(button, Theme.Sizes.radius_control)
 	local stroke = Util.stroke(button, "button_border")
+	local images = Util.frame(button, {
+		Name = "Images",
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, pad, 0.5, 0),
+		Size = UDim2.fromOffset(0, 0),
+	})
+	local counter = Util.text(button, "", "mono_tiny", "text_secondary", {
+		AnchorPoint = Vector2.new(0, 0.5),
+		Visible = false,
+	})
 	local label = Util.text(button, "", M.name == "Compact" and "row_compact" or "body", "text", {
-		Size = UDim2.new(1, -32, 1, 0),
-		Position = UDim2.fromOffset(M.name == "Compact" and 8 or 12, 0),
+		Size = UDim2.new(1, -(pad + 24), 1, 0),
+		Position = UDim2.fromOffset(pad, 0),
 		AutomaticSize = Enum.AutomaticSize.None,
 		TextTruncate = Enum.TextTruncate.AtEnd,
 	})
 	local chevron = Util.glyph(button, "chevron_down", 10, "text_secondary", nil, true)
 	chevron.AnchorPoint = Vector2.new(1, 0.5)
-	chevron.Position = UDim2.new(1, M.name == "Compact" and -8 or -12, 0.5, 0)
+	chevron.Position = UDim2.new(1, -pad, 0.5, 0)
 	chevron.Rotation = -90
 	local hovering, open = false, false
 	local function paintField()
@@ -2077,19 +2077,27 @@ local function new(section, opts)
 		paintField()
 	end)
 
-	local function has(list, v)
-		for _, x in ipairs(list) do
-			if x == v then
-				return true
+	local function clampImage(requested, rowH, basis)
+		local limit = math.max(8, math.min(rowH - 6, math.floor(basis * 0.35)))
+		if requested > limit then
+			if not warned then
+				warned = true
+				warn("[ArawadUI] Dropdown '" .. self.Title .. "': ImageSize " .. tostring(requested) .. " clamped to " .. tostring(limit))
 			end
+			return limit
 		end
-		return false
+		return math.max(8, requested)
 	end
 
 	local function setOptions(list)
 		options = {}
-		for _, o in ipairs(list or {}) do
-			table.insert(options, tostring(o))
+		byKey = {}
+		for _, raw in ipairs(list or {}) do
+			local o = normalizeOption(raw)
+			if o and not byKey[o.Key] then
+				table.insert(options, o)
+				byKey[o.Key] = o
+			end
 		end
 	end
 	setOptions(opts.Options or opts.Values)
@@ -2097,49 +2105,143 @@ local function new(section, opts)
 	function self:Normalize(v)
 		if multi then
 			local out = {}
-			if type(v) == "table" then
-				for _, x in ipairs(v) do
-					if has(options, tostring(x)) and not has(out, tostring(x)) then
-						table.insert(out, tostring(x))
-					end
+			local seen = {}
+			local list = type(v) == "table" and v or (v ~= nil and { v } or {})
+			for _, x in ipairs(list) do
+				local o = byKey[tostring(x)]
+				if o and not seen[o.Key] then
+					seen[o.Key] = true
+					table.insert(out, o.Value)
 				end
-			elseif v ~= nil and has(options, tostring(v)) then
-				table.insert(out, tostring(v))
 			end
 			return out
 		end
 		if v == nil then
 			return nil
 		end
-		if has(options, tostring(v)) then
-			return tostring(v)
+		local o = byKey[tostring(v)]
+		return o and o.Value or nil
+	end
+
+	local function selectedOptions(v)
+		local out = {}
+		if multi then
+			for _, x in ipairs(v or {}) do
+				local o = byKey[tostring(x)]
+				if o then
+					table.insert(out, o)
+				end
+			end
+		elseif v ~= nil and byKey[tostring(v)] then
+			table.insert(out, byKey[tostring(v)])
 		end
-		return nil
+		return out
+	end
+
+	local buttonTiles = {}
+	local function renderImages(selected)
+		for _, t in ipairs(buttonTiles) do
+			t.Frame:Destroy()
+		end
+		buttonTiles = {}
+		counter.Visible = false
+		local withImages = {}
+		if showImageInButton then
+			for _, o in ipairs(selected) do
+				if o.Image then
+					table.insert(withImages, o)
+				end
+			end
+		end
+		if #withImages == 0 then
+			images.Size = UDim2.fromOffset(0, 0)
+			return 0
+		end
+		local size = clampImage(M.control_h - 8, M.control_h, width)
+		local shown = math.min(#withImages, multi and MAX_STACK or 1)
+		local step = math.floor(size * 0.6)
+		for i = 1, shown do
+			local o = withImages[i]
+			local tile = ImageLoader.tile(images, size, imageShape, o.Text)
+			tile.Frame.Position = UDim2.fromOffset((i - 1) * step, 0)
+			tile.Frame.ZIndex = 10 - i
+			Util.stroke(tile.Frame, "panel_bg").Thickness = 1
+			tile.Set(o.Image, o.Text)
+			table.insert(buttonTiles, tile)
+		end
+		local w = size + (shown - 1) * step
+		images.Size = UDim2.fromOffset(w, size)
+		if multi and #selected > MAX_STACK then
+			counter.Text = "+" .. tostring(#selected - MAX_STACK)
+			counter.Visible = true
+			w = w + 4
+			local cw = 8 + 7 * #counter.Text
+			counter.Size = UDim2.fromOffset(cw, size)
+			counter.AutomaticSize = Enum.AutomaticSize.None
+			w = w + cw
+		end
+		return w
 	end
 
 	function self:Render(v)
+		local selected = selectedOptions(v)
+		local imgW = renderImages(selected)
+		local left = pad
+		local right = pad + 18
+		if imgW > 0 then
+			if imagePosition == "Left" then
+				images.AnchorPoint = Vector2.new(0, 0.5)
+				images.Position = UDim2.new(0, pad, 0.5, 0)
+				left = pad + imgW + 6
+			else
+				images.AnchorPoint = Vector2.new(1, 0.5)
+				images.Position = UDim2.new(1, -(pad + 18), 0.5, 0)
+				right = pad + 18 + imgW + 6
+			end
+		end
+		if counter.Visible then
+			local base = images.Position.X.Offset
+			if imagePosition == "Left" then
+				counter.Position = UDim2.new(0, base + images.Size.X.Offset + 4, 0.5, 0)
+			else
+				counter.AnchorPoint = Vector2.new(1, 0.5)
+				counter.Position = UDim2.new(1, -(pad + 18 + images.Size.X.Offset + 4), 0.5, 0)
+			end
+		end
+		label.Position = UDim2.fromOffset(left, 0)
+		label.Size = UDim2.new(1, -(left + right), 1, 0)
 		if multi then
-			if #v == 0 then
+			if #selected == 0 then
 				label.Text = tostring(opts.Placeholder or "None")
 				Theme.bind(label, "TextColor3", "text_muted")
-			elseif #v <= 2 then
-				label.Text = table.concat(v, ", ")
+			elseif #selected <= 2 then
+				local names = {}
+				for _, o in ipairs(selected) do
+					table.insert(names, o.Text)
+				end
+				label.Text = table.concat(names, ", ")
 				Theme.bind(label, "TextColor3", "text")
 			else
-				label.Text = tostring(#v) .. " selected"
+				label.Text = tostring(#selected) .. " selected"
 				Theme.bind(label, "TextColor3", "text")
 			end
 		else
-			label.Text = v or tostring(opts.Placeholder or "Select")
-			Theme.bind(label, "TextColor3", v and "text" or "text_muted")
+			local o = selected[1]
+			label.Text = o and o.Text or tostring(opts.Placeholder or "Select")
+			Theme.bind(label, "TextColor3", o and "text" or "text_muted")
 		end
 	end
 
 	local function isSelected(o)
 		if multi then
-			return has(self.Value, o)
+			for _, x in ipairs(self.Value or {}) do
+				if tostring(x) == o.Key then
+					return true
+				end
+			end
+			return false
 		end
-		return self.Value == o
+		return self.Value ~= nil and tostring(self.Value) == o.Key
 	end
 
 	local function openList()
@@ -2150,13 +2252,21 @@ local function new(section, opts)
 			Popup.close()
 			return
 		end
-		local searchable = #options > SEARCH_AFTER
-		local popupW = math.max(width, 180)
-		local listH = math.min(#options * (ITEM_H + 2) + 8, MAX_H)
+		local listW = math.max(width, 180)
+		local maxReq = 0
+		for _, o in ipairs(options) do
+			if o.Image then
+				maxReq = math.max(maxReq, o.ImageSize or defaultImageSize)
+			end
+		end
+		local rowH = maxReq > 0 and math.clamp(maxReq + 8, 28, 64) or M.item_h
+		local searchable = #options > SEARCH_AFTER or opts.Searchable == true
+		local listH = math.min(#options * (rowH + 2) + 8, MAX_LIST_H)
 		local totalH = listH + (searchable and 38 or 0)
 		open = true
 		paintField()
-		local handle = Popup.open(button, popupW, totalH, function(panel, maid)
+		local handle = Popup.open(button, listW, totalH, function(panel, maid)
+			panel.ClipsDescendants = true
 			local search
 			if searchable then
 				local box = Util.new("Frame", {
@@ -2182,6 +2292,7 @@ local function new(section, opts)
 			end
 			local scroll = Util.new("ScrollingFrame", {
 				BackgroundTransparency = 1,
+				ClipsDescendants = true,
 				Size = UDim2.new(1, 0, 0, listH),
 				Position = UDim2.fromOffset(0, searchable and 38 or 0),
 				CanvasSize = UDim2.new(),
@@ -2196,17 +2307,22 @@ local function new(section, opts)
 			local rows = {}
 			local function paint()
 				for _, r in ipairs(rows) do
-					local on = isSelected(r.name)
+					local on = isSelected(r.option)
 					r.check.Visible = on
-					Theme.bind(r.label, "TextColor3", on and "text_strong" or "text_secondary")
-					if r.hover then
-						Theme.bind(r.button, "BackgroundColor3", "item_hover")
-						r.button.BackgroundTransparency = 0
-					elseif on then
-						Theme.bind(r.button, "BackgroundColor3", "row_selected")
-						r.button.BackgroundTransparency = 0
-					else
+					if r.option.Disabled then
+						Theme.bind(r.label, "TextColor3", "text_faint")
 						r.button.BackgroundTransparency = 1
+					else
+						Theme.bind(r.label, "TextColor3", on and "text_strong" or "text_secondary")
+						if r.hover then
+							Theme.bind(r.button, "BackgroundColor3", "item_hover")
+							r.button.BackgroundTransparency = 0
+						elseif on then
+							Theme.bind(r.button, "BackgroundColor3", "row_selected")
+							r.button.BackgroundTransparency = 0
+						else
+							r.button.BackgroundTransparency = 1
+						end
 					end
 				end
 			end
@@ -2214,26 +2330,52 @@ local function new(section, opts)
 				local item = Util.new("TextButton", {
 					Text = "",
 					AutoButtonColor = false,
-					Size = UDim2.new(1, 0, 0, ITEM_H),
+					ClipsDescendants = true,
+					Size = UDim2.new(1, 0, 0, rowH),
 					BackgroundTransparency = 1,
 					Theme = { BackgroundColor3 = "item_hover" },
 					LayoutOrder = i,
 					Parent = scroll,
 				})
 				Util.corner(item, Theme.Sizes.radius_pill)
-				local itemLabel = Util.text(item, o, "body", "text", {
-					Size = UDim2.new(1, -40, 1, 0),
-					Position = UDim2.fromOffset(10, 0),
+				local textLeft, textRight = 10, 30
+				if o.Image then
+					local size = clampImage(o.ImageSize or defaultImageSize, rowH, listW)
+					local tile = ImageLoader.tile(item, size, imageShape, o.Text)
+					tile.Frame.AnchorPoint = Vector2.new(imagePosition == "Left" and 0 or 1, 0.5)
+					if imagePosition == "Left" then
+						tile.Frame.Position = UDim2.new(0, 8, 0.5, 0)
+						textLeft = 8 + size + 8
+					else
+						tile.Frame.Position = UDim2.new(1, -28, 0.5, 0)
+						textRight = 28 + size + 8
+					end
+					tile.Set(o.Image, o.Text)
+				end
+				local showDesc = o.Description ~= nil and rowH >= 40
+				local itemLabel = Util.text(item, o.Text, "body", "text", {
+					Size = UDim2.new(1, -(textLeft + textRight), 0, showDesc and 16 or rowH),
+					Position = UDim2.fromOffset(textLeft, showDesc and math.floor(rowH / 2) - 16 or 0),
 					AutomaticSize = Enum.AutomaticSize.None,
 					TextTruncate = Enum.TextTruncate.AtEnd,
 				})
+				if showDesc then
+					Util.text(item, o.Description, "secondary", "text_muted", {
+						Size = UDim2.new(1, -(textLeft + textRight), 0, 14),
+						Position = UDim2.fromOffset(textLeft, math.floor(rowH / 2)),
+						AutomaticSize = Enum.AutomaticSize.None,
+						TextTruncate = Enum.TextTruncate.AtEnd,
+					})
+				elseif o.Description then
+					Tooltip.attach(item, o.Description, maid)
+				end
 				local check = Util.glyph(item, "check", 12, "green_text")
 				check.AnchorPoint = Vector2.new(1, 0.5)
 				check.Position = UDim2.new(1, -10, 0.5, 0)
-				local row = { button = item, label = itemLabel, check = check, name = o, hover = false }
+				local row = { button = item, label = itemLabel, check = check, option = o, hover = false }
 				table.insert(rows, row)
 				maid:Connect(item.MouseEnter, function()
-					row.hover = true
+					row.hover = not o.Disabled
 					paint()
 				end)
 				maid:Connect(item.MouseLeave, function()
@@ -2241,23 +2383,26 @@ local function new(section, opts)
 					paint()
 				end)
 				maid:Connect(item.Activated, function()
+					if o.Disabled then
+						return
+					end
 					if multi then
 						local picked = {}
 						local found = false
-						for _, x in ipairs(self.Value) do
-							if x == o then
+						for _, x in ipairs(self.Value or {}) do
+							if tostring(x) == o.Key then
 								found = true
 							else
 								table.insert(picked, x)
 							end
 						end
 						if not found then
-							table.insert(picked, o)
+							table.insert(picked, o.Value)
 						end
 						self:Set(picked)
 						paint()
 					else
-						self:Set(o)
+						self:Set(o.Value)
 						Popup.close()
 					end
 				end)
@@ -2267,7 +2412,7 @@ local function new(section, opts)
 				maid:Connect(search:GetPropertyChangedSignal("Text"), function()
 					local q = string.lower(search.Text)
 					for _, r in ipairs(rows) do
-						r.button.Visible = q == "" or string.find(string.lower(r.name), q, 1, true) ~= nil
+						r.button.Visible = q == "" or string.find(string.lower(r.option.Text), q, 1, true) ~= nil
 					end
 				end)
 				task.defer(function()
@@ -2290,22 +2435,66 @@ local function new(section, opts)
 
 	function self:SetOptions(list)
 		setOptions(list)
+		if Popup.Current and Popup.Current.anchor == button then
+			Popup.close()
+		end
 		self:Set(self.Value, true)
+		self:Render(self.Value)
+		return self
+	end
+	function self:AddOption(option)
+		local o = normalizeOption(option)
+		if o and not byKey[o.Key] then
+			table.insert(options, o)
+			byKey[o.Key] = o
+			if Popup.Current and Popup.Current.anchor == button then
+				Popup.close()
+			end
+			self:Render(self.Value)
+		end
+		return self
+	end
+	function self:RemoveOption(value)
+		local key = tostring(value)
+		if byKey[key] then
+			byKey[key] = nil
+			for i, o in ipairs(options) do
+				if o.Key == key then
+					table.remove(options, i)
+					break
+				end
+			end
+			self:Set(self.Value, true)
+			self:Render(self.Value)
+		end
 		return self
 	end
 	function self:GetOptions()
-		return table.clone(options)
+		local out = {}
+		for i, o in ipairs(options) do
+			out[i] = { Text = o.Text, Value = o.Value, Image = o.Image, ImageSize = o.ImageSize, Description = o.Description, Disabled = o.Disabled }
+		end
+		return out
+	end
+	function self:GetSelectedOption()
+		local selected = selectedOptions(self.Value)
+		return selected[1]
 	end
 	function self:Serialize()
 		if multi then
-			return table.clone(self.Value)
+			return table.clone(self.Value or {})
 		end
 		return self.Value
 	end
 
 	self.Value = self:Normalize(opts.Default)
 	if not multi and self.Value == nil and opts.Default == nil and opts.AllowNone ~= true then
-		self.Value = options[1]
+		for _, o in ipairs(options) do
+			if not o.Disabled then
+				self.Value = o.Value
+				break
+			end
+		end
 	end
 	self:Render(self.Value)
 	if self.Flag then
@@ -2636,6 +2825,585 @@ local function new(section, opts)
 	if self.Flag then
 		import("State").Flags[self.Flag] = self.Value
 	end
+	return self
+end
+
+return { new = new }
+end
+
+__modules["Elements/Roulette"] = function(...)
+local import = ...
+local Theme = import("Theme")
+local Util = import("Util")
+local State = import("State")
+local ImageLoader = import("ImageLoader")
+local Base = import("Elements/Base")
+
+local GAP = 8
+local STRIP_PAD = 8
+local MIN_SEQUENCE = 40
+local SETTLE_TIME = 0.25
+
+local RARITY = {
+	common = "gray",
+	uncommon = "green",
+	rare = "blue",
+	epic = "purple",
+	legendary = "gold",
+	mythic = "pink",
+}
+
+local EASING = {
+	Quint = Enum.EasingStyle.Quint,
+	Quart = Enum.EasingStyle.Quart,
+	Cubic = Enum.EasingStyle.Cubic,
+}
+
+local function rarityColor(item)
+	if item and item.Color ~= nil then
+		return item.Color
+	end
+	return RARITY[string.lower(tostring(item and item.Rarity or "common"))] or "gray"
+end
+
+local function normalizeItem(raw, n)
+	if type(raw) ~= "table" then
+		raw = { Text = tostring(raw) }
+	end
+	local text = tostring(raw.Text or raw.Name or raw.Id or ("Item " .. tostring(n)))
+	return {
+		Id = raw.Id ~= nil and raw.Id or text,
+		Text = text,
+		Image = raw.Image,
+		Rarity = raw.Rarity and tostring(raw.Rarity) or "common",
+		Color = raw.Color,
+		Weight = math.max(0, tonumber(raw.Weight) or 1),
+	}
+end
+
+local function seed()
+	local t = 0
+	if type(tick) == "function" then
+		local ok, v = pcall(tick)
+		if ok and type(v) == "number" then
+			t = v
+		end
+	end
+	return math.floor((os.clock() * 1000003 + t * 1000) % 2147483646) + 1
+end
+
+local function new(section, opts)
+	opts = opts or {}
+	local self = Base.create(section, opts, "Roulette", "stack")
+	self.TextBlock.Visible = self.TitleLabel.Visible or self.DescLabel.Visible
+	if self.Flag then
+		State.FlagObjects[self.Flag] = nil
+		State.Flags[self.Flag] = nil
+		self.Flag = nil
+	end
+	local slotSize = typeof(opts.SlotSize) == "Vector2" and opts.SlotSize or Vector2.new(88, 88)
+	local slotW, slotH = math.max(32, math.floor(slotSize.X)), math.max(32, math.floor(slotSize.Y))
+	local pitch = slotW + GAP
+	local sign = opts.Direction == "Right" and -1 or 1
+	local duration = math.max(0.2, tonumber(opts.Duration) or 5)
+	local easing = EASING[opts.Easing or "Quint"] or Enum.EasingStyle.Quint
+	local rng = Random.new(tonumber(opts.Seed) or seed())
+	local items = {}
+	local totalWeight = 0
+	local seq = {}
+	local pool = {}
+	local visible = 5
+	local pos = 0
+	local spinning = false
+	local lastTick = 0
+	local current = nil
+	local lastWinner = nil
+	local ticked = Util.signal()
+	local finished = Util.signal()
+	self.Value = nil
+
+	local function setItems(list)
+		items = {}
+		totalWeight = 0
+		for i, raw in ipairs(list or {}) do
+			local item = normalizeItem(raw, i)
+			table.insert(items, item)
+			totalWeight = totalWeight + item.Weight
+		end
+	end
+	setItems(opts.Items)
+
+	local function pick()
+		if #items == 0 then
+			return nil
+		end
+		if totalWeight <= 0 then
+			return items[rng:NextInteger(1, #items)]
+		end
+		local r = rng:NextNumber(0, totalWeight)
+		local acc = 0
+		for _, item in ipairs(items) do
+			acc = acc + item.Weight
+			if r <= acc then
+				return item
+			end
+		end
+		return items[#items]
+	end
+
+	local function itemAt(i)
+		local item = seq[i]
+		if item == nil then
+			item = pick()
+			seq[i] = item
+		end
+		return item
+	end
+
+	local holder = Util.frame(self.Body, { Size = UDim2.new(1, 0, 0, slotH + STRIP_PAD * 2), LayoutOrder = 1, Name = "RouletteHolder" })
+	local strip = Util.new("Frame", {
+		Name = "Strip",
+		Size = UDim2.fromScale(1, 1),
+		ClipsDescendants = true,
+		Theme = { BackgroundColor3 = "app_bg" },
+		Parent = holder,
+	})
+	Util.corner(strip, Theme.Sizes.radius_control)
+	Util.stroke(strip, "border")
+	self.Strip = strip
+
+	local marker = Util.frame(holder, {
+		Name = "Marker",
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.fromScale(0.5, 0),
+		Size = UDim2.new(0, 12, 1, 0),
+		ZIndex = 5,
+	})
+	local line = Util.new("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.fromScale(0.5, 0),
+		Size = UDim2.new(0, 2, 1, 0),
+		Active = false,
+		Theme = { BackgroundColor3 = "text_strong" },
+		ZIndex = 5,
+		Parent = marker,
+	})
+	local function triangle(top)
+		local clip = Util.new("CanvasGroup", {
+			BackgroundTransparency = 1,
+			AnchorPoint = Vector2.new(0.5, top and 0 or 1),
+			Position = UDim2.new(0.5, 0, top and 0 or 1, 0),
+			Size = UDim2.fromOffset(12, 6),
+			ZIndex = 6,
+			Parent = marker,
+		})
+		Util.new("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(0.5, 0, top and 0 or 1, 0),
+			Size = UDim2.fromOffset(8, 8),
+			Rotation = 45,
+			Theme = { BackgroundColor3 = "text_strong" },
+			Parent = clip,
+		})
+		return clip
+	end
+	triangle(true)
+	triangle(false)
+	if opts.ShowMarker == false then
+		marker.Visible = false
+	end
+
+	local function makeSlot()
+		local frame = Util.new("Frame", {
+			Name = "Slot",
+			Size = UDim2.fromOffset(slotW, slotH),
+			Theme = { BackgroundColor3 = "panel_bg" },
+			Parent = strip,
+		})
+		Util.corner(frame, Theme.Sizes.radius_control)
+		local stroke = Util.stroke(frame, "border")
+		local iconSize = math.floor(math.min(slotW, slotH) * 0.5)
+		local tile = ImageLoader.tile(frame, iconSize, "Rounded", "")
+		tile.Frame.AnchorPoint = Vector2.new(0.5, 0)
+		tile.Frame.Position = UDim2.new(0.5, 0, 0, math.max(6, math.floor(slotH * 0.12)))
+		local name = Util.text(frame, "", "small", "text", {
+			AnchorPoint = Vector2.new(0.5, 1),
+			Position = UDim2.new(0.5, 0, 1, -8),
+			Size = UDim2.new(1, -8, 0, 12),
+			AutomaticSize = Enum.AutomaticSize.None,
+			TextXAlignment = Enum.TextXAlignment.Center,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			TextSize = 10,
+		})
+		local bar = Util.new("Frame", {
+			AnchorPoint = Vector2.new(0, 1),
+			Position = UDim2.new(0, 0, 1, 0),
+			Size = UDim2.new(1, 0, 0, 3),
+			Theme = { BackgroundColor3 = "gray" },
+			Parent = frame,
+		})
+		local slot = { frame = frame, stroke = stroke, tile = tile, name = name, bar = bar, index = nil }
+		table.insert(pool, slot)
+		return slot
+	end
+
+	local function fill(slot, item)
+		if slot.item == item then
+			return
+		end
+		slot.item = item
+		if not item then
+			slot.frame.Visible = false
+			return
+		end
+		slot.frame.Visible = true
+		slot.name.Text = item.Text
+		slot.tile.Set(item.Image, item.Text)
+		Base.paint(slot.bar, "BackgroundColor3", rarityColor(item), "gray")
+	end
+
+	local function stripWidth()
+		local w = strip.AbsoluteSize.X
+		if w <= 0 then
+			w = visible * pitch
+		end
+		return w
+	end
+
+	local function computeVisible()
+		if opts.VisibleSlots ~= nil and opts.VisibleSlots ~= "auto" then
+			return math.max(1, math.floor(tonumber(opts.VisibleSlots) or 5))
+		end
+		local w = strip.AbsoluteSize.X
+		if w <= 0 then
+			return 5
+		end
+		local n = math.max(1, math.floor((w + GAP) / pitch))
+		if n % 2 == 0 then
+			n = n - 1
+		end
+		return math.max(1, n)
+	end
+
+	local function render()
+		local count = visible + 4
+		while #pool < count do
+			makeSlot()
+		end
+		while #pool > count do
+			local slot = table.remove(pool)
+			slot.frame:Destroy()
+		end
+		local center = stripWidth() / 2
+		local base = math.floor(pos / pitch + 0.5) - math.floor(count / 2)
+		for k, slot in ipairs(pool) do
+			local i = base + (k - 1)
+			slot.index = i
+			fill(slot, itemAt(i))
+			local x = center + sign * (i * pitch - pos) - slotW / 2
+			slot.frame.Position = UDim2.fromOffset(math.floor(x + 0.5), STRIP_PAD)
+		end
+	end
+
+	local resultRow, resultTile, resultName, resultChipHolder
+	if opts.ShowResult ~= false then
+		resultRow = Util.frame(self.Body, { Size = UDim2.new(1, 0, 0, 28), LayoutOrder = 3, Visible = false, Name = "Result" })
+		Util.list(resultRow, "H", 8, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+		resultTile = ImageLoader.tile(resultRow, 24, "Rounded", "", 1)
+		resultName = Util.text(resultRow, "", "semibold", "text_strong", { LayoutOrder = 2 })
+		resultChipHolder = Util.frame(resultRow, { Size = UDim2.fromOffset(0, 18), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = 3 })
+	end
+
+	local spinButton
+	if opts.ShowButton ~= false then
+		local row = Util.frame(self.Body, { Size = UDim2.new(1, 0, 0, self.Metrics.control_h + 2), LayoutOrder = 2 })
+		Util.list(row, "H", 8, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+		spinButton = Util.button(row, { Text = opts.ButtonText or "Spin", Style = "Primary", Height = math.max(self.Metrics.control_h, 26), Padding = self.Metrics.button_pad }, self.Maid)
+		self.Maid:Connect(spinButton.Instance.Activated, function()
+			if self:Enabled() then
+				self:Spin()
+			end
+		end)
+	end
+
+	local offset = Util.new("NumberValue", { Name = "RouletteOffset", Value = 0 })
+	self.Maid:Give(offset)
+
+	local pulseAt = 0
+	local function pulseMarker()
+		if os.clock() - pulseAt < 0.03 then
+			return
+		end
+		pulseAt = os.clock()
+		line.Size = UDim2.new(0, 4, 1, 0)
+		Util.tween(line, { Size = UDim2.new(0, 2, 1, 0) }, 0.12)
+	end
+
+	local function onOffset()
+		pos = offset.Value
+		render()
+		local idx = math.floor(pos / pitch + 0.5)
+		if spinning and idx ~= lastTick then
+			local step = idx > lastTick and 1 or -1
+			local i = lastTick
+			while i ~= idx do
+				i = i + step
+				local item = itemAt(i)
+				pulseMarker()
+				if opts.OnTick then
+					Util.safe("Roulette tick", opts.OnTick, item)
+				end
+				ticked:Fire(item)
+			end
+		end
+		lastTick = idx
+	end
+	self.Maid:Connect(offset:GetPropertyChangedSignal("Value"), onOffset)
+
+	local function showResult(item)
+		if not resultRow then
+			return
+		end
+		resultRow.Visible = true
+		resultTile.Set(item.Image, item.Text)
+		resultName.Text = item.Text
+		for _, c in ipairs(resultChipHolder:GetChildren()) do
+			c:Destroy()
+		end
+		local token, c3 = Base.resolveColor(rarityColor(item), "gray")
+		local pill = Base.pill(resultChipHolder, string.upper(item.Rarity), token or "gray", 1)
+		if c3 then
+			Base.paint(pill, "BackgroundColor3", c3)
+		end
+	end
+
+	local function pulseWinner(index, item)
+		for _, slot in ipairs(pool) do
+			if slot.index == index then
+				local stroke = slot.stroke
+				Base.paint(stroke, "Color", rarityColor(item), "text_strong")
+				stroke.Thickness = 2
+				task.delay(0.6, function()
+					if stroke.Parent then
+						Theme.bind(stroke, "Color", "border")
+						stroke.Thickness = 1
+					end
+				end)
+			end
+		end
+	end
+
+	local function setButton(enabled)
+		if spinButton and spinButton.SetDisabled then
+			spinButton.SetDisabled(not enabled)
+		end
+	end
+
+	local function complete()
+		local run = current
+		if not run then
+			return
+		end
+		current = nil
+		spinning = false
+		setButton(true)
+		lastWinner = run.winner
+		self.Value = run.winner.Id
+		pulseWinner(run.index, run.winner)
+		showResult(run.winner)
+		if opts.OnFinished then
+			Util.safe("Roulette", opts.OnFinished, run.winner)
+		end
+		finished:Fire(run.winner)
+		if opts.LinkEvent == true then
+			local Link = import("Link/Core")
+			local token, c3 = Base.resolveColor(rarityColor(run.winner), "gray")
+			pcall(function()
+				Link:Event("roulette", "Won " .. run.winner.Text, { Color = c3 or token, Data = { id = tostring(run.winner.Id) } })
+			end)
+		end
+	end
+
+	local function stopTween()
+		if current and current.tween then
+			pcall(function()
+				current.tween:Cancel()
+			end)
+			current.tween = nil
+		end
+	end
+
+	function self:Spin(spinOpts)
+		spinOpts = spinOpts or {}
+		if spinning or #items == 0 or self.Destroyed then
+			return false
+		end
+		local winner
+		if spinOpts.Winner ~= nil then
+			for _, item in ipairs(items) do
+				if tostring(item.Id) == tostring(spinOpts.Winner) then
+					winner = item
+					break
+				end
+			end
+			if not winner then
+				warn("[ArawadUI] Roulette: unknown Winner " .. tostring(spinOpts.Winner))
+				return false
+			end
+		else
+			winner = pick()
+		end
+		local count = visible + 4
+		local c = math.floor(pos / pitch + 0.5)
+		local travel = math.max(MIN_SEQUENCE - count, 30) + rng:NextInteger(0, 6)
+		local target = c + travel
+		for i = c + math.floor(count / 2) + 1, target + count do
+			seq[i] = pick()
+		end
+		seq[target] = winner
+		for i in pairs(seq) do
+			if i < c - count - 8 then
+				seq[i] = nil
+			end
+		end
+		local maxOffset = math.max(0, slotW / 2 - 8)
+		local inside = rng:NextNumber(-maxOffset, maxOffset) * 0.6
+		local finalPos = target * pitch + inside
+		local settle = math.min(4, maxOffset - math.abs(inside))
+		local run = { winner = winner, index = target, final = finalPos }
+		current = run
+		spinning = true
+		lastTick = c
+		setButton(false)
+		local time = tonumber(spinOpts.Duration) or duration
+		run.tween = Util.tween(offset, { Value = finalPos + math.max(0, settle) }, time, easing)
+		if not run.tween then
+			offset.Value = finalPos
+			complete()
+			return true
+		end
+		run.tween.Completed:Once(function(state)
+			if current ~= run or state == Enum.PlaybackState.Cancelled then
+				return
+			end
+			run.tween = Util.tween(offset, { Value = finalPos }, SETTLE_TIME, Enum.EasingStyle.Quad)
+			if not run.tween then
+				complete()
+				return
+			end
+			run.tween.Completed:Once(function(s2)
+				if current == run and s2 ~= Enum.PlaybackState.Cancelled then
+					offset.Value = finalPos
+					complete()
+				end
+			end)
+		end)
+		return true
+	end
+
+	function self:Skip()
+		local run = current
+		if not run then
+			return self
+		end
+		stopTween()
+		offset.Value = run.final
+		complete()
+		return self
+	end
+
+	function self:Stop()
+		if not current then
+			return self
+		end
+		stopTween()
+		current = nil
+		spinning = false
+		setButton(true)
+		return self
+	end
+
+	function self:IsSpinning()
+		return spinning
+	end
+
+	function self:SetItems(list)
+		setItems(list)
+		if not spinning then
+			seq = {}
+			render()
+		end
+		return self
+	end
+
+	function self:AddItem(item)
+		local it = normalizeItem(item, #items + 1)
+		table.insert(items, it)
+		totalWeight = totalWeight + it.Weight
+		return self
+	end
+
+	function self:RemoveItem(id)
+		for i, it in ipairs(items) do
+			if tostring(it.Id) == tostring(id) then
+				table.remove(items, i)
+				totalWeight = totalWeight - it.Weight
+				break
+			end
+		end
+		if not spinning then
+			for k, v in pairs(seq) do
+				if tostring(v.Id) == tostring(id) then
+					seq[k] = nil
+				end
+			end
+			render()
+		end
+		return self
+	end
+
+	function self:SetDuration(seconds)
+		duration = math.max(0.2, tonumber(seconds) or duration)
+		return self
+	end
+
+	function self:OnTick(fn)
+		return ticked:Connect(fn)
+	end
+
+	function self:OnFinished(fn)
+		return finished:Connect(fn)
+	end
+
+	function self:GetLastWinner()
+		return lastWinner
+	end
+
+	function self:GetItems()
+		return table.clone(items)
+	end
+
+	function self:Set()
+		return self
+	end
+
+	self.Maid:Connect(strip:GetPropertyChangedSignal("AbsoluteSize"), function()
+		local n = computeVisible()
+		if n ~= visible then
+			visible = n
+		end
+		render()
+	end)
+	self.Maid:Give(function()
+		stopTween()
+		current = nil
+		spinning = false
+		ticked:Destroy()
+		finished:Destroy()
+	end)
+
+	visible = computeVisible()
+	render()
 	return self
 end
 
@@ -3875,6 +4643,220 @@ function Icons:Apply(label, spec)
 end
 
 return Icons
+end
+
+__modules["ImageLoader"] = function(...)
+local import = ...
+local Env = import("Env")
+local Util = import("Util")
+local Config = import("Config")
+
+local ImageLoader = {
+	MaxBytes = 2 * 1024 * 1024,
+	MaxConcurrent = 3,
+	Cache = {},
+	Waiting = {},
+	Queue = {},
+	Active = 0,
+}
+
+local PNG = string.char(0x89, 0x50, 0x4E, 0x47)
+local JPEG = string.char(0xFF, 0xD8, 0xFF)
+
+local function isImage(data)
+	if type(data) ~= "string" or #data < 8 then
+		return false
+	end
+	return string.sub(data, 1, 4) == PNG or string.sub(data, 1, 3) == JPEG
+end
+
+local function hash(s)
+	local h = 2166136261
+	for i = 1, #s do
+		h = (h * 16777619) % 4294967296
+		h = (h + string.byte(s, i)) % 4294967296
+	end
+	return string.format("%08x", h)
+end
+
+local function direct(src)
+	if type(src) == "number" then
+		return "rbxassetid://" .. tostring(src)
+	end
+	if type(src) ~= "string" or src == "" then
+		return nil
+	end
+	if string.find(src, "^rbxassetid://") or string.find(src, "^rbxthumb://") or string.find(src, "^rbxasset://") or string.find(src, "^rbxhttp://") then
+		return src
+	end
+	if string.match(src, "^%d+$") then
+		return "rbxassetid://" .. src
+	end
+	return nil
+end
+
+local function customAsset(path)
+	if not Env.getcustomasset then
+		return nil
+	end
+	local ok, asset = pcall(Env.getcustomasset, path)
+	if ok and type(asset) == "string" and asset ~= "" then
+		return asset
+	end
+	return nil
+end
+
+local function finish(src, result)
+	ImageLoader.Cache[src] = result or false
+	local waiting = ImageLoader.Waiting[src]
+	ImageLoader.Waiting[src] = nil
+	if waiting then
+		for _, cb in ipairs(waiting) do
+			Util.safe("Image", cb, result)
+		end
+	end
+end
+
+local function download(src)
+	local folder = tostring(Config.Folder or "ArawadHub") .. "/assets"
+	local path = folder .. "/" .. hash(src) .. ".png"
+	if Env.exists(path) then
+		local data = Env.read(path)
+		if isImage(data) then
+			return customAsset(path)
+		end
+	end
+	if not Env.hasFiles or not Env.getcustomasset then
+		return nil
+	end
+	local body = Env.httpGet(src)
+	if not isImage(body) or #body >= ImageLoader.MaxBytes then
+		return nil
+	end
+	local ok = Env.write(path, body)
+	if not ok then
+		return nil
+	end
+	return customAsset(path)
+end
+
+local function pump()
+	while ImageLoader.Active < ImageLoader.MaxConcurrent and #ImageLoader.Queue > 0 do
+		local src = table.remove(ImageLoader.Queue, 1)
+		ImageLoader.Active = ImageLoader.Active + 1
+		task.spawn(function()
+			local ok, result = pcall(download, src)
+			ImageLoader.Active = ImageLoader.Active - 1
+			finish(src, ok and result or nil)
+			pump()
+		end)
+	end
+end
+
+function ImageLoader.resolve(src, callback)
+	local immediate = direct(src)
+	if immediate then
+		Util.safe("Image", callback, immediate)
+		return
+	end
+	if type(src) ~= "string" or src == "" then
+		Util.safe("Image", callback, nil)
+		return
+	end
+	local cached = ImageLoader.Cache[src]
+	if cached ~= nil then
+		Util.safe("Image", callback, cached or nil)
+		return
+	end
+	if not string.find(string.lower(src), "^https?://") then
+		local asset = Env.exists(src) and customAsset(src) or nil
+		ImageLoader.Cache[src] = asset or false
+		Util.safe("Image", callback, asset)
+		return
+	end
+	local waiting = ImageLoader.Waiting[src]
+	if waiting then
+		table.insert(waiting, callback)
+		return
+	end
+	ImageLoader.Waiting[src] = { callback }
+	table.insert(ImageLoader.Queue, src)
+	pump()
+end
+
+local SHAPES = { Rounded = 4, Square = 0 }
+
+function ImageLoader.tile(parent, size, shape, letterSource, order)
+	local box = Util.new("Frame", {
+		Name = "ImageTile",
+		Size = UDim2.fromOffset(size, size),
+		ClipsDescendants = true,
+		LayoutOrder = order or 0,
+		Theme = { BackgroundColor3 = "app_bg" },
+		Parent = parent,
+	})
+	local radius = shape == "Circle" and math.floor(size / 2) or (SHAPES[shape] or SHAPES.Rounded)
+	if radius > 0 then
+		Util.corner(box, radius)
+	end
+	local letter = Util.text(box, string.upper(string.sub(tostring(letterSource or ""), 1, 1)), "bold", "text_muted", {
+		Size = UDim2.fromScale(1, 1),
+		AutomaticSize = Enum.AutomaticSize.None,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextSize = math.max(8, math.floor(size * 0.5)),
+	})
+	local image = Util.new("ImageLabel", {
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 1),
+		ScaleType = Enum.ScaleType.Fit,
+		Visible = false,
+		Parent = box,
+	})
+	if radius > 0 then
+		Util.corner(image, radius)
+	end
+	local tile = { Frame = box, Image = image, Letter = letter, Source = nil }
+	function tile.Set(src, text)
+		tile.Source = src
+		letter.Text = string.upper(string.sub(tostring(text or ""), 1, 1))
+		image.Visible = false
+		letter.Visible = true
+		if src == nil or src == "" then
+			return
+		end
+		ImageLoader.resolve(src, function(asset)
+			if tile.Source ~= src or not box.Parent then
+				return
+			end
+			if asset then
+				image.Image = asset
+				image.Visible = true
+				letter.Visible = false
+			end
+		end)
+	end
+	function tile.Resize(s)
+		box.Size = UDim2.fromOffset(s, s)
+		letter.TextSize = math.max(8, math.floor(s * 0.5))
+		if shape == "Circle" then
+			local c = box:FindFirstChildOfClass("UICorner")
+			if c then
+				c.CornerRadius = UDim.new(0, math.floor(s / 2))
+			end
+		end
+	end
+	return tile
+end
+
+function ImageLoader.reset()
+	ImageLoader.Cache = {}
+	ImageLoader.Waiting = {}
+	ImageLoader.Queue = {}
+	ImageLoader.Active = 0
+end
+
+
+return ImageLoader
 end
 
 __modules["KeyInput"] = function(...)
@@ -6167,6 +7149,12 @@ end
 return Logo
 end
 
+__modules["LogoData"] = function(...)
+local import = ...
+
+return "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"
+end
+
 __modules["Maid"] = function(...)
 local import = ...
 
@@ -6511,6 +7499,7 @@ function Popup.close()
 	local cur = Popup.Current
 	if cur then
 		Popup.Current = nil
+		Popup.LastClosed = os.clock()
 		cur.maid:Cleanup()
 		if cur.onClose then
 			Util.safe("Popup", cur.onClose)
@@ -6581,6 +7570,807 @@ function Popup.open(anchor, width, height, build, onClose)
 end
 
 return Popup
+end
+
+__modules["PopupWindow"] = function(...)
+local import = ...
+local Theme = import("Theme")
+local State = import("State")
+local Util = import("Util")
+local Maid = import("Maid")
+local Env = import("Env")
+local Config = import("Config")
+local Logo = import("Logo")
+local Base64 = import("Base64")
+local LogoData = import("LogoData")
+local Popup = import("Popup")
+local Tooltip = import("Tooltip")
+local KeyInput = import("KeyInput")
+local Section = import("Section")
+
+local PopupWindow = { OpenList = {}, AllList = {}, Counter = 10, Connections = {} }
+PopupWindow.__index = PopupWindow
+
+local TITLE_H = 30
+local FOOTER_H = 44
+local PAD = 10
+local LOGO_H = 14
+local ANIM = 0.15
+local VERIFY_EVERY = 2
+
+local builtin = { checked = false, asset = nil, width = nil }
+
+local function builtinLogo()
+	if builtin.checked then
+		return builtin.asset, builtin.width
+	end
+	builtin.checked = true
+	local ok, data = pcall(Base64.decodeFast, LogoData, Env.base64decode)
+	if not ok or not Logo.isPng(data) then
+		return nil, nil
+	end
+	local w, h = Logo.size(data)
+	if w and h and h > 0 then
+		builtin.width = math.floor(LOGO_H * w / h + 0.5)
+	end
+	if not Env.hasFiles or not Env.getcustomasset then
+		return nil, builtin.width
+	end
+	local path = tostring(Config.Folder or "ArawadHub") .. "/assets/builtin_logo.png"
+	if Env.read(path) ~= data then
+		Env.write(path, data)
+	end
+	local aok, asset = pcall(Env.getcustomasset, path)
+	if aok and type(asset) == "string" and asset ~= "" then
+		builtin.asset = asset
+	end
+	return builtin.asset, builtin.width
+end
+
+local function mountLogo(slot, maid)
+	local asset, width = builtinLogo()
+	local alive = true
+	local connections = {}
+	local inst = nil
+	local expected
+	if asset then
+		width = width or LOGO_H * 5
+		expected = {
+			Visible = true,
+			Image = asset,
+			ImageTransparency = 0,
+			BackgroundTransparency = 1,
+			ScaleType = Enum.ScaleType.Fit,
+			Size = UDim2.fromOffset(width, LOGO_H),
+			Position = UDim2.new(0, 0, 0.5, 0),
+			AnchorPoint = Vector2.new(0, 0.5),
+		}
+	else
+		width = 64
+		expected = {
+			Visible = true,
+			Text = "ARAWAD",
+			TextTransparency = 0,
+			BackgroundTransparency = 1,
+			Size = UDim2.fromOffset(width, LOGO_H),
+			Position = UDim2.new(0, 0, 0.5, 0),
+			AnchorPoint = Vector2.new(0, 0.5),
+		}
+	end
+	slot.Size = UDim2.fromOffset(width, LOGO_H)
+	local slotSize = slot.Size
+	local function disconnect()
+		for _, c in ipairs(connections) do
+			c:Disconnect()
+		end
+		connections = {}
+	end
+	local build
+	local function restore()
+		if not alive then
+			return
+		end
+		if not inst then
+			build()
+			return
+		end
+		local parented = pcall(function()
+			if inst.Parent ~= slot then
+				inst.Parent = slot
+			end
+		end)
+		if not parented then
+			build()
+			return
+		end
+		for prop, value in pairs(expected) do
+			pcall(function()
+				if inst[prop] ~= value then
+					inst[prop] = value
+				end
+			end)
+		end
+		if slot.Size ~= slotSize then
+			slot.Size = slotSize
+		end
+		if not slot.Visible then
+			slot.Visible = true
+		end
+	end
+	build = function()
+		if not alive or not slot.Parent then
+			return
+		end
+		disconnect()
+		local old = inst
+		inst = nil
+		if old then
+			pcall(function()
+				old:Destroy()
+			end)
+		end
+		local created
+		if asset then
+			created = Instance.new("ImageLabel")
+			Theme.bind(created, "ImageColor3", "text_strong")
+		else
+			created = Instance.new("TextLabel")
+			Theme.bindFont(created, "bold")
+			Theme.bind(created, "TextColor3", "text_strong")
+			created.TextXAlignment = Enum.TextXAlignment.Left
+		end
+		created.Name = "ArawadLogo"
+		created.BorderSizePixel = 0
+		created.Active = false
+		for prop, value in pairs(expected) do
+			created[prop] = value
+		end
+		created.Parent = slot
+		inst = created
+		local watched = asset and { "Visible", "Image", "ImageTransparency", "Size", "Position", "Parent" } or { "Visible", "Text", "TextTransparency", "Size", "Position", "Parent" }
+		for _, prop in ipairs(watched) do
+			table.insert(connections, created:GetPropertyChangedSignal(prop):Connect(function()
+				if alive and inst == created then
+					if prop == "Parent" then
+						task.defer(restore)
+					else
+						restore()
+					end
+				end
+			end))
+		end
+		table.insert(connections, created.AncestryChanged:Connect(function()
+			if alive and inst == created then
+				task.defer(restore)
+			end
+		end))
+		table.insert(connections, created.Destroying:Connect(function()
+			if alive and inst == created then
+				inst = nil
+				task.defer(build)
+			end
+		end))
+	end
+	local slotGuard = slot:GetPropertyChangedSignal("Visible"):Connect(function()
+		if alive and not slot.Visible then
+			slot.Visible = true
+		end
+	end)
+	build()
+	local loop = task.spawn(function()
+		while alive do
+			task.wait(VERIFY_EVERY)
+			restore()
+		end
+	end)
+	maid:Give(function()
+		alive = false
+		disconnect()
+		pcall(task.cancel, loop)
+		if slotGuard.Connected then
+			slotGuard:Disconnect()
+		end
+	end)
+	return width
+end
+
+local function topmost(filter)
+	local best = nil
+	for _, p in ipairs(PopupWindow.OpenList) do
+		if filter(p) and (not best or p.Holder.ZIndex > best.Holder.ZIndex) then
+			best = p
+		end
+	end
+	return best
+end
+
+local function ensureInput()
+	if #PopupWindow.Connections > 0 or not Env.UserInputService then
+		return
+	end
+	table.insert(PopupWindow.Connections, Env.UserInputService.InputBegan:Connect(function(input)
+		if input.KeyCode == Enum.KeyCode.Escape then
+			if Env.UserInputService:GetFocusedTextBox() or KeyInput.isCapturing() then
+				return
+			end
+			if Popup.Current or os.clock() - (Popup.LastClosed or 0) < 0.05 then
+				return
+			end
+			local target = topmost(function(p)
+				return p.Opts.Closable ~= false and p.Opts.CloseOnEscape ~= false
+			end)
+			if target then
+				target:Close()
+			end
+			return
+		end
+		if Util.isPress(input) then
+			local at = Util.inputPos(input)
+			if Popup.Current and Popup.Current.holder and Util.pointInside(Popup.Current.holder, at) then
+				return
+			end
+			local front = nil
+			for _, p in ipairs(PopupWindow.OpenList) do
+				if Util.pointInside(p.Holder, at) and (not front or p.Holder.ZIndex > front.Holder.ZIndex) then
+					front = p
+				end
+			end
+			if front then
+				front:BringToFront()
+			end
+			local list = table.clone(PopupWindow.OpenList)
+			for _, p in ipairs(list) do
+				if p ~= front and p.Opts.CloseOnOutsideClick == true and not p.Opts.Modal and p.Opts.Closable ~= false then
+					p:Close()
+				end
+			end
+		end
+	end))
+end
+
+function PopupWindow.new(library, opts)
+	opts = opts or {}
+	local layer = State.Layers.Popups
+	if not layer then
+		return nil
+	end
+	ensureInput()
+	local size = typeof(opts.Size) == "Vector2" and opts.Size or Vector2.new(320, 0)
+	local self = setmetatable({
+		Library = library,
+		Opts = opts,
+		Maid = Maid.new(),
+		Sections = {},
+		Order = 0,
+		Width = math.max(160, math.floor(size.X)),
+		FixedHeight = (opts.AutoSize == false and size.Y > 0) and math.floor(size.Y) or nil,
+		MaxAutoHeight = size.Y > 0 and math.floor(size.Y) or nil,
+		Density = (opts.Density == "Comfortable" or opts.Density == "Compact") and opts.Density or "Compact",
+		ShowDescriptions = opts.ShowDescriptions,
+		Opened = Util.signal(),
+		Closed = Util.signal(),
+		OpenFlag = false,
+		Moved = false,
+		Columns = {},
+		FooterVisible = false,
+	}, PopupWindow)
+	table.insert(PopupWindow.AllList, self)
+
+	local holder = Util.frame(layer, {
+		Name = "PopupWindow",
+		Size = UDim2.fromOffset(self.Width, TITLE_H + 60),
+		Visible = false,
+		ZIndex = PopupWindow.Counter,
+	})
+	self.Maid:Give(holder)
+	self.Holder = holder
+	self.Scale = Util.new("UIScale", { Scale = 1, Parent = holder })
+
+	local panel = Util.new("CanvasGroup", {
+		Name = "Panel",
+		Size = UDim2.fromScale(1, 1),
+		GroupTransparency = 1,
+		Theme = { BackgroundColor3 = "panel_bg" },
+		Parent = holder,
+	})
+	Util.corner(panel, Theme.Sizes.radius_panel)
+	Util.stroke(panel, "border")
+	Util.Shadow.new(panel, { Radius = Theme.Sizes.radius_panel, Parent = holder })
+	self.Panel = panel
+
+	local titlebar = Util.frame(panel, { Name = "Titlebar", Size = UDim2.new(1, 0, 0, TITLE_H) })
+	Util.new("Frame", { Size = UDim2.new(1, 0, 0, 1), Position = UDim2.new(0, 0, 1, -1), Theme = { BackgroundColor3 = "border" }, Parent = titlebar })
+	self.Titlebar = titlebar
+	local logoSlot = Util.frame(titlebar, {
+		Name = "LogoSlot",
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, PAD, 0.5, 0),
+		Size = UDim2.fromOffset(LOGO_H * 5, LOGO_H),
+	})
+	local logoW = mountLogo(logoSlot, self.Maid)
+	local titleLeft = PAD + logoW + 8
+	local closable = opts.Closable ~= false
+	self.TitleLabel = Util.text(titlebar, tostring(opts.Title or ""), "semibold", "text_strong", {
+		Position = UDim2.fromOffset(titleLeft, 0),
+		Size = UDim2.new(1, -(titleLeft + (closable and 36 or PAD)), 1, 0),
+		AutomaticSize = Enum.AutomaticSize.None,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	if closable then
+		local close = Util.new("TextButton", {
+			Name = "Close",
+			Text = "",
+			AutoButtonColor = false,
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -6, 0.5, 0),
+			Size = UDim2.fromOffset(24, 24),
+			BackgroundTransparency = 1,
+			Theme = { BackgroundColor3 = "button_hover" },
+			Parent = titlebar,
+		})
+		Util.corner(close, Theme.Sizes.radius_pill)
+		local g = Util.glyph(close, "close", 10, "text_secondary")
+		g.AnchorPoint = Vector2.new(0.5, 0.5)
+		g.Position = UDim2.fromScale(0.5, 0.5)
+		self.Maid:Connect(close.MouseEnter, function()
+			close.BackgroundTransparency = 0
+		end)
+		self.Maid:Connect(close.MouseLeave, function()
+			close.BackgroundTransparency = 1
+		end)
+		self.Maid:Connect(close.Activated, function()
+			self:Close()
+		end)
+		Tooltip.attach(close, "Close", self.Maid)
+		self.CloseButton = close
+	end
+
+	local body = Util.new("ScrollingFrame", {
+		Name = "Body",
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(0, TITLE_H),
+		Size = UDim2.new(1, 0, 1, -TITLE_H),
+		CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollBarThickness = 3,
+		ScrollingDirection = Enum.ScrollingDirection.Y,
+		VerticalScrollBarInset = Enum.ScrollBarInset.ScrollBar,
+		Theme = { ScrollBarImageColor3 = "text_faint" },
+		Parent = panel,
+	})
+	self.Body = body
+	local content = Util.frame(body, { Name = "Content", Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y })
+	Util.pad(content, PAD, PAD, PAD, PAD)
+	Util.list(content, "V", 8)
+	self.Content = content
+	local columns = Util.frame(content, { Name = "Columns", Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2 })
+	Util.list(columns, "H", PAD, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Top)
+	self.ColumnsFrame = columns
+	self.Custom = Util.frame(content, { Name = "Custom", Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1 })
+	Util.list(self.Custom, "V", 8)
+
+	local footer = Util.frame(panel, {
+		Name = "Footer",
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.fromScale(0, 1),
+		Size = UDim2.new(1, 0, 0, FOOTER_H),
+		Visible = false,
+	})
+	Util.new("Frame", { Size = UDim2.new(1, 0, 0, 1), Theme = { BackgroundColor3 = "border" }, Parent = footer })
+	local footerRow = Util.frame(footer, { Size = UDim2.new(1, -PAD * 2, 1, 0), Position = UDim2.fromOffset(PAD, 0) })
+	Util.list(footerRow, "H", 8, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center)
+	self.Footer = footer
+	self.FooterRow = footerRow
+
+	self.Maid:Connect(content:GetPropertyChangedSignal("AbsoluteSize"), function()
+		self:_Fit()
+	end)
+	self.Maid:Connect(panel.InputBegan, function(input)
+		if Util.isPress(input) then
+			self:BringToFront()
+		end
+	end)
+
+	local dragStart, posStart
+	Util.drag(titlebar, self.Maid, {
+		onStart = function(input)
+			if opts.Draggable == false then
+				return
+			end
+			local at = Util.inputPos(input)
+			if self.CloseButton and Util.pointInside(self.CloseButton, at) then
+				return
+			end
+			self:BringToFront()
+			dragStart = at
+			posStart = Util.toLocal(holder.AbsolutePosition)
+			holder.AnchorPoint = Vector2.zero
+		end,
+		onMove = function(pos)
+			if not dragStart then
+				return
+			end
+			self.Moved = true
+			self:_Place(posStart + (pos - dragStart))
+		end,
+		onEnd = function()
+			dragStart = nil
+		end,
+	})
+
+	local parent = opts.Parent
+	if type(parent) == "table" and parent.Maid then
+		self.ParentWindow = parent
+		parent.Maid:Give(self)
+	end
+	return self
+end
+
+function PopupWindow:_Place(p)
+	local vp = Util.viewport()
+	local size = self.Holder.AbsoluteSize
+	local w = size.X > 0 and size.X or self.Width
+	local h = size.Y > 0 and size.Y or TITLE_H
+	local x = math.clamp(p.X, 0, math.max(0, vp.X - w))
+	local y = math.clamp(p.Y, 0, math.max(0, vp.Y - h))
+	self.Holder.AnchorPoint = Vector2.zero
+	self.Holder.Position = UDim2.fromOffset(math.floor(x + 0.5), math.floor(y + 0.5))
+end
+
+function PopupWindow:_Height()
+	local footerH = self.FooterVisible and FOOTER_H or 0
+	if self.FixedHeight then
+		return self.FixedHeight
+	end
+	local vp = Util.viewport()
+	local maxTotal = math.floor(vp.Y * 0.7)
+	if self.MaxAutoHeight then
+		maxTotal = math.min(maxTotal, self.MaxAutoHeight)
+	end
+	local contentH = self.Content.AbsoluteSize.Y
+	local bodyH = math.clamp(contentH, 40, math.max(40, maxTotal - TITLE_H - footerH))
+	return TITLE_H + bodyH + footerH
+end
+
+function PopupWindow:_Fit()
+	if self.Destroyed then
+		return
+	end
+	local footerH = self.FooterVisible and FOOTER_H or 0
+	local h = self:_Height()
+	self.Holder.Size = UDim2.fromOffset(self.Width, h)
+	self.Body.Size = UDim2.new(1, 0, 1, -(TITLE_H + footerH))
+	if self.OpenFlag and self.Moved then
+		self:_Place(Util.toLocal(self.Holder.AbsolutePosition))
+	end
+end
+
+function PopupWindow:_InitialPosition()
+	local opts = self.Opts
+	local vp = Util.viewport()
+	local w, h = self.Width, self:_Height()
+	if typeof(opts.Position) == "UDim2" then
+		self.Holder.AnchorPoint = Vector2.zero
+		local p = opts.Position
+		self:_Place(Vector2.new(p.X.Scale * vp.X + p.X.Offset, p.Y.Scale * vp.Y + p.Y.Offset))
+		return
+	end
+	local anchor = opts.Anchor or "Center"
+	if anchor == "Cursor" then
+		local m = Util.mousePos()
+		self:_Place(Vector2.new(m.X + 12, m.Y + 12))
+		return
+	end
+	if anchor == "Window" and self.ParentWindow and self.ParentWindow.Main then
+		local main = self.ParentWindow.Main
+		local mp = Util.toLocal(main.AbsolutePosition)
+		local ms = main.AbsoluteSize
+		self:_Place(Vector2.new(mp.X + (ms.X - w) / 2, mp.Y + (ms.Y - h) / 2))
+		return
+	end
+	self:_Place(Vector2.new((vp.X - w) / 2, (vp.Y - h) / 2))
+end
+
+function PopupWindow:BringToFront()
+	if self.Destroyed then
+		return self
+	end
+	PopupWindow.Counter = PopupWindow.Counter + 2
+	self.Holder.ZIndex = PopupWindow.Counter
+	if self.Backdrop then
+		self.Backdrop.ZIndex = PopupWindow.Counter - 1
+	end
+	return self
+end
+
+function PopupWindow:Open()
+	if self.Destroyed or self.OpenFlag then
+		return self
+	end
+	self.OpenFlag = true
+	table.insert(PopupWindow.OpenList, self)
+	self:BringToFront()
+	if self.Opts.Modal then
+		if not self.Backdrop then
+			local backdrop = Util.new("TextButton", {
+				Name = "PopupBackdrop",
+				Text = "",
+				AutoButtonColor = false,
+				Size = UDim2.fromScale(1, 1),
+				BackgroundTransparency = 1,
+				Theme = { BackgroundColor3 = "backdrop" },
+				Parent = State.Layers.Popups,
+			})
+			self.Maid:Give(backdrop)
+			self.Maid:Connect(backdrop.Activated, function()
+				if self.Opts.CloseOnOutsideClick == true and self.Opts.Closable ~= false then
+					self:Close()
+				end
+			end)
+			self.Backdrop = backdrop
+		end
+		self.Backdrop.ZIndex = self.Holder.ZIndex - 1
+		self.Backdrop.Visible = true
+		Util.tween(self.Backdrop, { BackgroundTransparency = 0.5 }, ANIM)
+	end
+	self:_Fit()
+	if not self.Moved or not self.Placed then
+		self:_InitialPosition()
+		self.Placed = true
+	end
+	self.Holder.Visible = true
+	self.Panel.GroupTransparency = 1
+	self.Scale.Scale = 0.96
+	Util.tween(self.Panel, { GroupTransparency = 0 }, ANIM)
+	Util.tween(self.Scale, { Scale = 1 }, ANIM)
+	task.defer(function()
+		if self.OpenFlag and not self.Destroyed then
+			self:_Fit()
+		end
+	end)
+	self.Opened:Fire(self)
+	return self
+end
+
+function PopupWindow:Close()
+	if self.Destroyed or not self.OpenFlag then
+		return self
+	end
+	self.OpenFlag = false
+	for i, p in ipairs(PopupWindow.OpenList) do
+		if p == self then
+			table.remove(PopupWindow.OpenList, i)
+			break
+		end
+	end
+	if Popup.Current and Popup.Current.anchor and Popup.Current.anchor:IsDescendantOf(self.Holder) then
+		Popup.close()
+	end
+	Tooltip.hide()
+	Util.tween(self.Panel, { GroupTransparency = 1 }, ANIM)
+	Util.tween(self.Scale, { Scale = 0.96 }, ANIM)
+	if self.Backdrop then
+		Util.tween(self.Backdrop, { BackgroundTransparency = 1 }, ANIM)
+	end
+	local token = {}
+	self._CloseToken = token
+	self.Maid:Give(task.delay(ANIM + 0.01, function()
+		if self._CloseToken ~= token or self.Destroyed or self.OpenFlag then
+			return
+		end
+		self.Holder.Visible = false
+		if self.Backdrop then
+			self.Backdrop.Visible = false
+		end
+		if self.Opts.DestroyOnClose then
+			self:Destroy()
+		end
+	end))
+	self.Closed:Fire(self)
+	return self
+end
+
+function PopupWindow:Toggle()
+	if self.OpenFlag then
+		return self:Close()
+	end
+	return self:Open()
+end
+
+function PopupWindow:IsOpen()
+	return self.OpenFlag
+end
+
+function PopupWindow:SetTitle(text)
+	self.TitleLabel.Text = tostring(text or "")
+	return self
+end
+
+function PopupWindow:SetSize(size)
+	if typeof(size) ~= "Vector2" then
+		return self
+	end
+	self.Width = math.max(160, math.floor(size.X))
+	if size.Y > 0 then
+		if self.Opts.AutoSize == false then
+			self.FixedHeight = math.floor(size.Y)
+		else
+			self.MaxAutoHeight = math.floor(size.Y)
+		end
+	end
+	self:_Fit()
+	return self
+end
+
+function PopupWindow:SetPosition(position)
+	if typeof(position) == "UDim2" then
+		self.Opts.Position = position
+		self.Moved = true
+		self.Placed = true
+		local vp = Util.viewport()
+		self:_Place(Vector2.new(position.X.Scale * vp.X + position.X.Offset, position.Y.Scale * vp.Y + position.Y.Offset))
+	end
+	return self
+end
+
+function PopupWindow:OnOpened(fn)
+	return self.Opened:Connect(fn)
+end
+
+function PopupWindow:OnClosed(fn)
+	return self.Closed:Connect(fn)
+end
+
+function PopupWindow:NextOrder()
+	self.Order = self.Order + 1
+	return self.Order
+end
+
+function PopupWindow:_Column(index)
+	index = math.clamp(math.floor(tonumber(index) or 1), 1, 2)
+	while #self.Columns < index do
+		local col = Util.frame(self.ColumnsFrame, {
+			Name = "Column" .. (#self.Columns + 1),
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			LayoutOrder = #self.Columns + 1,
+		})
+		Util.list(col, "V", 8)
+		table.insert(self.Columns, col)
+	end
+	local n = #self.Columns
+	for _, col in ipairs(self.Columns) do
+		col.Size = n == 1 and UDim2.new(1, 0, 0, 0) or UDim2.new(1 / n, -math.floor(PAD * (n - 1) / n), 0, 0)
+	end
+	return self.Columns[index]
+end
+
+function PopupWindow:PlaceSection(section)
+	section._Order = self:NextOrder()
+	section.Frame.LayoutOrder = section._Order
+	section.Frame.Parent = self:_Column(section.Column or 1)
+end
+
+function PopupWindow:_NoteGrowth() end
+
+function PopupWindow:ForgetSection(section)
+	for i, s in ipairs(self.Sections) do
+		if s == section then
+			table.remove(self.Sections, i)
+			break
+		end
+	end
+end
+
+function PopupWindow:AddSection(opts)
+	if type(opts) == "string" then
+		opts = { Title = opts }
+	end
+	local ok, s = Util.safe("AddSection", Section.new, self, opts or {})
+	if not ok then
+		return nil
+	end
+	table.insert(self.Sections, s)
+	return s
+end
+
+function PopupWindow:_DefaultSection()
+	local last = self.Sections[#self.Sections]
+	if last and last._Default and last._Order == self.Order then
+		return last
+	end
+	local s = self:AddSection({})
+	if s then
+		s._Default = true
+	end
+	return s
+end
+
+for name in pairs(Section.Constructors) do
+	PopupWindow["Add" .. name] = function(self, opts)
+		local s = self:_DefaultSection()
+		if not s then
+			return nil
+		end
+		return s["Add" .. name](s, opts)
+	end
+end
+
+function PopupWindow:AddButtonRow(list)
+	for _, c in ipairs(self.FooterRow:GetChildren()) do
+		if c:IsA("GuiObject") then
+			c:Destroy()
+		end
+	end
+	local buttons = {}
+	for i, def in ipairs(type(list) == "table" and list or {}) do
+		local btn = Util.button(self.FooterRow, { Text = tostring(def.Text or "OK"), Style = def.Style or "Default", Height = 28 }, self.Maid)
+		btn.Instance.LayoutOrder = i
+		self.Maid:Connect(btn.Instance.Activated, function()
+			if def.CloseOnClick ~= false then
+				self:Close()
+			end
+			Util.safe(tostring(def.Text or "Button"), def.Callback, self)
+		end)
+		buttons[i] = btn
+	end
+	self.FooterVisible = #buttons > 0
+	self.Footer.Visible = self.FooterVisible
+	self:_Fit()
+	return buttons
+end
+
+function PopupWindow:_CustomContent()
+	return self.Custom
+end
+
+function PopupWindow:Destroy()
+	if self.Destroyed then
+		return
+	end
+	self.OpenFlag = false
+	for i, p in ipairs(PopupWindow.OpenList) do
+		if p == self then
+			table.remove(PopupWindow.OpenList, i)
+			break
+		end
+	end
+	for i, p in ipairs(PopupWindow.AllList) do
+		if p == self then
+			table.remove(PopupWindow.AllList, i)
+			break
+		end
+	end
+	if Popup.Current and Popup.Current.anchor and self.Holder and Popup.Current.anchor:IsDescendantOf(self.Holder) then
+		Popup.close()
+	end
+	self.Destroyed = true
+	local list = table.clone(self.Sections)
+	for _, s in ipairs(list) do
+		s:Destroy()
+	end
+	self.Sections = {}
+	self.Opened:Destroy()
+	self.Closed:Destroy()
+	self.Maid:Cleanup()
+end
+
+function PopupWindow.destroyAll()
+	local list = table.clone(PopupWindow.AllList)
+	for _, p in ipairs(list) do
+		p:Destroy()
+	end
+	PopupWindow.AllList = {}
+	PopupWindow.OpenList = {}
+	for _, c in ipairs(PopupWindow.Connections) do
+		c:Disconnect()
+	end
+	PopupWindow.Connections = {}
+	builtin.checked = false
+	builtin.asset = nil
+end
+
+return PopupWindow
 end
 
 __modules["Search"] = function(...)
@@ -6768,6 +8558,7 @@ local ColorPicker = import("Elements/ColorPicker")
 local Text = import("Elements/Text")
 local Display = import("Elements/Display")
 local Tbl = import("Elements/Table")
+local Roulette = import("Elements/Roulette")
 local Base = import("Elements/Base")
 
 local Section = {}
@@ -6791,6 +8582,7 @@ Section.Constructors = {
 	Card = Display.card,
 	Table = Tbl.table,
 	LogBox = Tbl.logBox,
+	Roulette = Roulette.new,
 }
 
 for name, ctor in pairs(Section.Constructors) do
@@ -10293,6 +12085,18 @@ function Window:SetKeybinds(data)
 	return self
 end
 
+function Window:CreatePopup(opts)
+	local copy = {}
+	for k, v in pairs(opts or {}) do
+		copy[k] = v
+	end
+	copy.Parent = self
+	if copy.Anchor == nil and copy.Position == nil then
+		copy.Anchor = "Window"
+	end
+	return self.Library:CreatePopup(copy)
+end
+
 function Window:Notify(opts)
 	return self.Library:Notify(opts)
 end
@@ -10346,6 +12150,8 @@ local Perf = import("Perf")
 local Link = import("Link/Core")
 local KeyInput = import("KeyInput")
 local Window = import("Window")
+local PopupWindow = import("PopupWindow")
+local ImageLoader = import("ImageLoader")
 
 local ArawadUI = {
 	Version = "1.0.0",
@@ -10392,6 +12198,7 @@ function ArawadUI:_EnsureGui()
 	end)
 	State.Gui = gui
 	State.Layers.Windows = layer("Windows", 1)
+	State.Layers.Popups = layer("Popups", 20)
 	State.Layers.Overlay = layer("Overlay", 50)
 	State.Layers.Dialog = layer("Dialog", 100)
 	local notify = layer("Notify", 200)
@@ -10440,6 +12247,34 @@ function ArawadUI:Dialog(opts)
 	return Dialog.show(opts)
 end
 
+function ArawadUI:CreatePopup(opts)
+	if State.Destroyed then
+		State.Destroyed = false
+	end
+	self:_EnsureGui()
+	local ok, popup = Util.safe("CreatePopup", PopupWindow.new, self, opts or {})
+	if ok then
+		return popup
+	end
+	return nil
+end
+
+function ArawadUI:CreateRoulette(opts)
+	opts = opts or {}
+	local target = opts.Parent
+	if type(target) ~= "table" or type(target.AddRoulette) ~= "function" then
+		warn("[ArawadUI] CreateRoulette needs Parent = a popup, tab or section")
+		return nil
+	end
+	local copy = {}
+	for k, v in pairs(opts) do
+		if k ~= "Parent" then
+			copy[k] = v
+		end
+	end
+	return target:AddRoulette(copy)
+end
+
 function ArawadUI:SetTheme(tokens)
 	Theme.set(tokens)
 	return self
@@ -10485,6 +12320,8 @@ function ArawadUI:Destroy()
 	end)
 	Popup.close()
 	Dialog.closeAll()
+	PopupWindow.destroyAll()
+	ImageLoader.reset()
 	Notify.clear()
 	for i = #State.Windows, 1, -1 do
 		pcall(State.Windows[i].Destroy, State.Windows[i])
